@@ -1,0 +1,26 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "jiko",
+	"compatibility_date": "2025-09-02",
+	"compatibility_flags": [
+		"nodejs_compat"
+	],
+	"main": "./src/server.ts",
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "jiko_db",
+			"migrations_dir": "drizzle",
+			"database_id": "2ed870b9-5ecb-41fb-aa0c-50fa3ec66c96"
+		}
+	],
+	"r2_buckets": [
+		{
+			"binding": "MENU_IMAGES",
+			"bucket_name": "jiko-menu-images"
+		}
+	],
+	"vars": {
+		"R2_PUBLIC_URL": "https://images.example.com"
+	}
+}

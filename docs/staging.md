@@ -1,16 +1,16 @@
 # Staging deployment
 
 Jiko's staging environment is intentionally isolated from production. The
-checked-in configuration targets `https://stagingng.jiko.so` and never reuses
+checked-in configuration targets `https://staging.jiko.so` and never reuses
 the production D1 database or R2 bucket.
 
-| Resource | Staging value |
-| --- | --- |
-| Worker | `jiko-staging` |
-| Custom domain | `stagingng.jiko.so` |
-| D1 database | `jiko-staging-db` |
-| R2 bucket | `jiko-staging-public` |
-| Build environment | `staging` |
+| Resource          | Staging value         |
+| ----------------- | --------------------- |
+| Worker            | `jiko-staging`        |
+| Custom domain     | `staging.jiko.so`     |
+| D1 database       | `jiko-staging-db`     |
+| R2 bucket         | `jiko-staging-public` |
+| Build environment | `staging`             |
 
 Wrangler bindings, variables, and secrets do not inherit into named
 environments. Keep the complete staging definitions in `wrangler.jsonc`; do not
@@ -22,7 +22,7 @@ Prerequisites:
 
 - `jiko.so` is an active zone in the same Cloudflare account as the Worker.
 - Wrangler is authenticated to that account.
-- `stagingng.jiko.so` has no existing conflicting `A`, `AAAA`, or `CNAME`
+- `staging.jiko.so` has no existing conflicting `A`, `AAAA`, or `CNAME`
   record.
 
 The checked-in staging binding uses the dedicated `jiko-staging-db` database.
@@ -132,19 +132,19 @@ when it does not match the environment embedded during the build.
 The custom-domain route asks Cloudflare to create and manage the required DNS
 record and TLS certificate. Do not add a manual CNAME to a `workers.dev`
 hostname. The staging environment has `workers_dev` disabled, so its supported
-public entry point is only `https://stagingng.jiko.so`.
+public entry point is only `https://staging.jiko.so`.
 
 ## Verification checklist
 
 After deployment, verify:
 
-1. `https://stagingng.jiko.so` serves the staging build and reports the
+1. `https://staging.jiko.so` serves the staging build and reports the
    `staging` environment in release diagnostics.
 2. Email-code authentication uses the staging Better Auth secret and callback
    URL, and Cloudflare Email Service delivers from `login@jiko.so`.
 3. A staging write appears in `jiko-staging-db`, not `jiko_db`.
 4. An uploaded image can be read through
-   `https://stagingng.jiko.so/api/images/...` and is stored in
+   `https://staging.jiko.so/api/images/...` and is stored in
    `jiko-staging-public`.
 5. Production remains reachable and its D1/R2 data is unchanged.
 6. A customer OTP appears only in staging Worker logs, creates a staging

@@ -7,8 +7,8 @@ interface __BaseEnv_Env {
 	AUTH_EMAIL: SendEmail;
 	APP_ENV: "staging" | "production";
 	AUTH_EMAIL_FROM: "login@jiko.so";
-	BETTER_AUTH_URL?: "https://stagingng.jiko.so";
-	R2_PUBLIC_URL: "https://stagingng.jiko.so/api/images" | "https://cdn.jiko.so";
+	BETTER_AUTH_URL?: "https://staging.jiko.so";
+	R2_PUBLIC_URL: "https://staging.jiko.so/api/images" | "https://cdn.jiko.so";
 	BETTER_AUTH_SECRET?: string;
 	CUSTOMER_AUTH_SECRET?: string;
 }
@@ -22,8 +22,8 @@ declare namespace Cloudflare {
 		AUTH_EMAIL: SendEmail;
 		APP_ENV: "staging";
 		AUTH_EMAIL_FROM: "login@jiko.so";
-		BETTER_AUTH_URL: "https://stagingng.jiko.so";
-		R2_PUBLIC_URL: "https://stagingng.jiko.so/api/images";
+		BETTER_AUTH_URL: "https://staging.jiko.so";
+		R2_PUBLIC_URL: "https://staging.jiko.so/api/images";
 		BETTER_AUTH_SECRET: string;
 		CUSTOMER_AUTH_SECRET: string;
 	}

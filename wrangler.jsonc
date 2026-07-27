@@ -39,7 +39,7 @@
 			"workers_dev": false,
 			"routes": [
 				{
-					"pattern": "stagingng.jiko.so",
+					"pattern": "staging.jiko.so",
 					"custom_domain": true
 				}
 			],
@@ -68,8 +68,8 @@
 			"vars": {
 				"APP_ENV": "staging",
 				"AUTH_EMAIL_FROM": "login@jiko.so",
-				"BETTER_AUTH_URL": "https://stagingng.jiko.so",
-				"R2_PUBLIC_URL": "https://stagingng.jiko.so/api/images"
+				"BETTER_AUTH_URL": "https://staging.jiko.so",
+				"R2_PUBLIC_URL": "https://staging.jiko.so/api/images"
 			},
 			"secrets": {
 				"required": [

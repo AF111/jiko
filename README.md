@@ -91,7 +91,7 @@ JPG, PNG, WebP, or AVIF files up to 5 MB.
 ## Staging
 
 The isolated Cloudflare staging environment is configured for
-`https://stagingng.jiko.so`. It uses its own Worker, D1 database, R2 bucket, and
+`https://staging.jiko.so`. It uses its own Worker, D1 database, R2 bucket, and
 secrets. Complete the one-time resource and domain setup before running a
 staging deployment:
 

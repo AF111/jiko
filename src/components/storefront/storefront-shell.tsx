@@ -2,7 +2,7 @@ import { Link } from '@tanstack/react-router';
 import { motion, useScroll, useTransform } from 'framer-motion';
 import { MapPin, UtensilsCrossed } from 'lucide-react';
 import type { ReactNode } from 'react';
-import ParaglideLocaleSwitcher from '#/components/LocaleSwitcher';
+import ParaglideLocaleSwitcher from '#/components/locale-switcher';
 import type { getPublicRestaurant } from '#/data/restaurants.functions';
 import { m } from '#/paraglide/messages';
 

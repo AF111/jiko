@@ -3,6 +3,7 @@ import { Link, useRouter } from '@tanstack/react-router';
 import {
 	ArrowLeft,
 	Home,
+	LockKeyhole,
 	RefreshCw,
 	SearchX,
 	TriangleAlert,
@@ -150,5 +151,21 @@ export function AppToaster() {
 			visibleToasts={4}
 			toastOptions={{ duration: 4_000 }}
 		/>
+	);
+}
+
+export function AccessDeniedPage() {
+	return (
+		<ErrorPageShell
+			code="403"
+			icon={<LockKeyhole size={22} />}
+			title="Access denied"
+			description="You do not have permission to access this website."
+		>
+			<a href="https://www.jiko.so" className="ui-button ui-button--secondary">
+				<Home size={16} />
+				{m.home()}
+			</a>
+		</ErrorPageShell>
 	);
 }

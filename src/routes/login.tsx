@@ -8,7 +8,7 @@ import {
 import { ArrowLeft, LoaderCircle, Mail, UtensilsCrossed } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
 import { authClient } from '#/auth/auth-client';
-import ParaglideLocaleSwitcher from '#/components/LocaleSwitcher';
+import ParaglideLocaleSwitcher from '#/components/locale-switcher';
 import { getSessionUser } from '#/data/restaurants.functions';
 import { m } from '#/paraglide/messages';
 

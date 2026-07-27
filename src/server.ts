@@ -4,9 +4,13 @@ import { normalizeCountryCode } from '#/lib/country';
 import { release } from '#/lib/release';
 import { isAllowedRpcMethod, safeRequestLogPath } from '#/lib/request-log';
 import { paraglideMiddleware } from '#/paraglide/server';
+import { handleStagingAccess } from './env-access';
 
 export default createServerEntry({
 	async fetch(request) {
+		const stagingRes = await handleStagingAccess(request);
+		if (stagingRes) return stagingRes;
+
 		const url = new URL(request.url);
 		if (!isAllowedRpcMethod(url.pathname, request.method))
 			return new Response('Method Not Allowed', {

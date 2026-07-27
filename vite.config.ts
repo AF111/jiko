@@ -37,9 +37,9 @@ function gitShortHash() {
 
 const config = defineConfig(({ mode }) => {
 	const environment =
-		process.env.APP_ENV ??
+		(process.env.APP_ENV as string) ??
 		process.env.ENVIRONMENT ??
-		(mode === 'production' ? 'prod' : 'dev');
+		(mode === 'production' ? 'production' : 'development');
 
 	return {
 		define: {
@@ -54,6 +54,13 @@ const config = defineConfig(({ mode }) => {
 				project: './project.inlang',
 				outdir: './src/paraglide',
 				strategy: ['cookie', 'baseLocale'],
+				cookieName: 'jiko-language',
+				cookieDomain:
+					environment === 'development'
+						? 'localhost'
+						: `${environment === 'staging' ? 'staging' : 'www'}.jiko.so`,
+				localStorageKey: 'jiko-language',
+				cookieMaxAge: 60 * 60 * 24 * 365, // 1 year
 			}),
 			cloudflare({ viteEnvironment: { name: 'ssr' } }),
 			tailwindcss(),

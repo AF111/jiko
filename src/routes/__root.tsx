@@ -18,12 +18,14 @@ import { designPalette } from '#/lib/design-tokens';
 import { getLocale } from '#/paraglide/runtime';
 import TanStackQueryDevtools from '../integrations/tanstack-query/devtools';
 import appCss from '../styles.css?url';
+import { AppProvider } from '#/context/app-context';
 
 interface MyRouterContext {
 	queryClient: QueryClient;
 }
 
-const themeBootstrap = `(function(){try{var value=localStorage.getItem('jiko-theme');var dark=value==='dark'||(value!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.theme=dark?'dark':'light';document.documentElement.style.colorScheme=dark?'dark':'light'}catch(error){document.documentElement.dataset.theme='light'}})();`;
+const getThemeBootstrap = (theme: string) =>
+	`(function(){try{var value='${theme}';var dark=value==='dark'||(value!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.theme=dark?'dark':'light';document.documentElement.style.colorScheme=dark?'dark':'light'}catch(error){document.documentElement.dataset.theme='light'}})();`;
 
 export const Route = createRootRouteWithContext<MyRouterContext>()({
 	beforeLoad: async () => {
@@ -34,39 +36,44 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
 		}
 	},
 
-	head: () => ({
-		meta: [
-			{
-				charSet: 'utf-8',
-			},
-			{
-				name: 'viewport',
-				content: 'width=device-width, initial-scale=1',
-			},
-			{
-				title: 'Jiko',
-			},
-			{
-				name: 'description',
-				content: 'Modern restaurant operations, built Somali-first.',
-			},
-			{
-				name: 'theme-color',
-				content: designPalette.light.background,
-			},
-		],
-		links: [
-			{
-				rel: 'stylesheet',
-				href: appCss,
-			},
-			{
-				rel: 'icon',
-				type: 'image/svg+xml',
-				href: '/favicon.svg',
-			},
-		],
-	}),
+	head: ({ loaderData }) => {
+		return {
+			meta: [
+				{
+					charSet: 'utf-8',
+				},
+				{
+					name: 'viewport',
+					content: 'width=device-width, initial-scale=1',
+				},
+				{
+					title: 'Jiko',
+				},
+				{
+					name: 'description',
+					content: 'Modern restaurant operations, built Somali-first.',
+				},
+				{
+					name: 'theme-color',
+					content:
+						loaderData?.theme === 'dark'
+							? designPalette.dark.background
+							: designPalette.light.background,
+				},
+			],
+			links: [
+				{
+					rel: 'stylesheet',
+					href: appCss,
+				},
+				{
+					rel: 'icon',
+					type: 'image/svg+xml',
+					href: '/favicon.svg',
+				},
+			],
+		};
+	},
 	loader: () => getRequestPresentation(),
 	notFoundComponent: AppNotFoundPage,
 	errorComponent: AppErrorPage,
@@ -74,18 +81,24 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
 });
 
 function RootDocument({ children }: { children: React.ReactNode }) {
-	const { countryCode } = Route.useLoaderData();
+	const { countryCode, theme, language } = Route.useLoaderData();
 
 	return (
-		<html lang={getLocale()} suppressHydrationWarning>
+		<html lang={language} suppressHydrationWarning data-theme={theme}>
 			<head>
-				<ScriptOnce>{themeBootstrap}</ScriptOnce>
+				<ScriptOnce>{getThemeBootstrap(theme)}</ScriptOnce>
 				<HeadContent />
 			</head>
 			<body>
-				{children}
-				<GlobalReleaseFooter countryCode={countryCode} />
-				<AppToaster />
+				<AppProvider
+					countryCode={countryCode}
+					theme={theme}
+					language={language}
+				>
+					{children}
+					<GlobalReleaseFooter countryCode={countryCode} />
+					<AppToaster />
+				</AppProvider>
 				<TanStackDevtools
 					config={{
 						position: 'bottom-right',

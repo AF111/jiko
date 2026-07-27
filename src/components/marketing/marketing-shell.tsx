@@ -1,8 +1,8 @@
 import { Link } from '@tanstack/react-router';
 import { ArrowUpRight, UtensilsCrossed } from 'lucide-react';
-import ParaglideLocaleSwitcher from '#/components/LocaleSwitcher';
+import ParaglideLocaleSwitcher from '#/components/locale-switcher';
 import { m } from '#/paraglide/messages';
-import { ThemeSwitcher } from '../admin/theme-switcher';
+import { ThemeSwitcher } from '../theme-switcher';
 
 export function MarketingHeader() {
 	return (

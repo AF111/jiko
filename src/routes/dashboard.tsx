@@ -35,13 +35,13 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { authClient } from '#/auth/auth-client';
-import ParaglideLocaleSwitcher from '#/components/LocaleSwitcher';
+import ParaglideLocaleSwitcher from '#/components/locale-switcher';
 import { BranchSwitcher } from '#/components/admin/branch-switcher';
 import {
 	NotificationCenterButton,
 	useOrderNotificationFeed,
 } from '#/components/admin/notification-center';
-import { ThemeSwitcher } from '#/components/admin/theme-switcher';
+import { ThemeSwitcher } from '#/components/theme-switcher';
 import { getDashboard, getSessionUser } from '#/data/restaurants.functions';
 import { roleHasPermission } from '#/lib/business-rules';
 import { m } from '#/paraglide/messages';

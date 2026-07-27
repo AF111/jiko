@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as DashboardRouteImport } from './routes/dashboard'
+import { Route as DeniedRouteImport } from './routes/denied'
 import { Route as KitchenRouteImport } from './routes/kitchen'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as PosRouteImport } from './routes/pos'
@@ -83,6 +84,11 @@ const IndexRoute = IndexRouteImport.update({
 const DashboardRoute = DashboardRouteImport.update({
   id: '/dashboard',
   path: '/dashboard',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DeniedRoute = DeniedRouteImport.update({
+  id: '/denied',
+  path: '/denied',
   getParentRoute: () => rootRouteImport,
 } as any)
 const KitchenRoute = KitchenRouteImport.update({
@@ -416,6 +422,7 @@ const RRestaurantSlugMenuRoute = RRestaurantSlugMenuRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/dashboard': typeof DashboardRouteWithChildren
+  '/denied': typeof DeniedRoute
   '/kitchen': typeof KitchenRoute
   '/login': typeof LoginRoute
   '/pos': typeof PosRouteWithChildren
@@ -482,6 +489,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/denied': typeof DeniedRoute
   '/kitchen': typeof KitchenRoute
   '/login': typeof LoginRoute
   '/privacy': typeof PrivacyRoute
@@ -539,6 +547,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/dashboard': typeof DashboardRouteWithChildren
+  '/denied': typeof DeniedRoute
   '/kitchen': typeof KitchenRoute
   '/login': typeof LoginRoute
   '/pos': typeof PosRouteWithChildren
@@ -608,6 +617,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/dashboard'
+    | '/denied'
     | '/kitchen'
     | '/login'
     | '/pos'
@@ -674,6 +684,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/denied'
     | '/kitchen'
     | '/login'
     | '/privacy'
@@ -730,6 +741,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/dashboard'
+    | '/denied'
     | '/kitchen'
     | '/login'
     | '/pos'
@@ -798,6 +810,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   DashboardRoute: typeof DashboardRouteWithChildren
+  DeniedRoute: typeof DeniedRoute
   KitchenRoute: typeof KitchenRoute
   LoginRoute: typeof LoginRoute
   PosRoute: typeof PosRouteWithChildren
@@ -831,6 +844,13 @@ declare module '@tanstack/react-router' {
       path: '/dashboard'
       fullPath: '/dashboard'
       preLoaderRoute: typeof DashboardRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/denied': {
+      id: '/denied'
+      path: '/denied'
+      fullPath: '/denied'
+      preLoaderRoute: typeof DeniedRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/kitchen': {
@@ -1484,6 +1504,7 @@ const RRestaurantSlugRouteWithChildren = RRestaurantSlugRoute._addFileChildren(
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   DashboardRoute: DashboardRouteWithChildren,
+  DeniedRoute: DeniedRoute,
   KitchenRoute: KitchenRoute,
   LoginRoute: LoginRoute,
   PosRoute: PosRouteWithChildren,

@@ -55,6 +55,7 @@
     "@tanstack/react-table": "latest",
     "better-auth": "^1.6.25",
     "better-sqlite3": "^12.6.2",
+    "cookie": "^2.0.1",
     "date-fns": "^4.4.0",
     "drizzle-orm": "0.45.2",
     "framer-motion": "^12.42.2",

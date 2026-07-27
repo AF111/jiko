@@ -69,7 +69,8 @@
 				"APP_ENV": "staging",
 				"AUTH_EMAIL_FROM": "login@jiko.so",
 				"BETTER_AUTH_URL": "https://staging.jiko.so",
-				"R2_PUBLIC_URL": "https://staging.jiko.so/api/images"
+				"R2_PUBLIC_URL": "https://staging.jiko.so/api/images",
+				"STAGING_ACCESS_KEY": "marduufjaad"
 			},
 			"secrets": {
 				"required": [

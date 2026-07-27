@@ -7,5 +7,8 @@ export function isRpcRequestPath(pathname: string) {
 }
 
 export function isAllowedRpcMethod(pathname: string, method: string) {
-	return !isRpcRequestPath(pathname) || method.toUpperCase() === 'POST';
+	return (
+		!isRpcRequestPath(pathname) ||
+		['POST', 'GET'].includes(method.toUpperCase())
+	);
 }

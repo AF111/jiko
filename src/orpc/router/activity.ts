@@ -262,4 +262,7 @@ export const activityRouter = {
 	pollNotifications,
 	markNotificationsRead,
 	listAuditLogs,
+	test: procedure.route({ method: 'GET' }).handler(async () => {
+		return { ok: true };
+	}),
 };

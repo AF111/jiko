@@ -5,26 +5,57 @@ import { release } from '#/lib/release';
 import { isAllowedRpcMethod, safeRequestLogPath } from '#/lib/request-log';
 import { paraglideMiddleware } from '#/paraglide/server';
 import { handleStagingAccess } from './env-access';
+import { ORPCError } from '@orpc/client';
 
 export default createServerEntry({
 	async fetch(request) {
-		const stagingRes = await handleStagingAccess(request);
-		if (stagingRes) return stagingRes;
-
 		const url = new URL(request.url);
-		if (!isAllowedRpcMethod(url.pathname, request.method))
+		const apiKeyRequest = url.pathname.startsWith('/api/v1');
+		const rpcRequest = url.pathname.startsWith('/api/rpc');
+		const uploadRequest = url.pathname.startsWith('/api/upload');
+
+		const stagingRes = await handleStagingAccess(request);
+		if (stagingRes) {
+			if (apiKeyRequest || rpcRequest || uploadRequest) {
+				const error = new ORPCError(
+					'Staging access is not allowed for API requests',
+					{
+						status: 403,
+					},
+				).toJSON();
+				return Response.json(
+					apiKeyRequest
+						? error
+						: rpcRequest
+							? {
+									json: error,
+								}
+							: {
+									error: error,
+								},
+					{
+						status: 403,
+					},
+				);
+			}
+			return stagingRes;
+		}
+
+		if (!isAllowedRpcMethod(url.pathname, request.method)) {
 			return new Response('Method Not Allowed', {
 				status: 405,
 				headers: { Allow: 'POST' },
 			});
-		const unsafeMethod = !['GET', 'HEAD', 'OPTIONS'].includes(request.method);
+		}
+
+		const unsafeMethod = !['HEAD', 'OPTIONS'].includes(request.method);
 		const browserCrossSite =
 			request.headers.get('sec-fetch-site') === 'cross-site';
 		const origin = request.headers.get('origin');
-		const apiKeyRequest = url.pathname.startsWith('/api/v1');
 		const invalidOrigin = Boolean(origin) && origin !== url.origin;
-		if (unsafeMethod && !apiKeyRequest && (browserCrossSite || invalidOrigin))
+		if (unsafeMethod && !apiKeyRequest && (browserCrossSite || invalidOrigin)) {
 			return new Response('Cross-site request blocked', { status: 403 });
+		}
 		const country = normalizeCountryCode(
 			(request as Request & { cf?: { country?: string } }).cf?.country ??
 				request.headers.get('cf-ipcountry'),
@@ -38,8 +69,7 @@ export default createServerEntry({
 			handler.fetch(request),
 		);
 		const containsPrivateDisplayData =
-			url.pathname.startsWith('/display/') ||
-			url.pathname.startsWith('/api/rpc');
+			url.pathname.startsWith('/display/') || rpcRequest;
 		if (!containsPrivateDisplayData) return response;
 		const headers = new Headers(response.headers);
 		headers.set('cache-control', 'no-store, private');

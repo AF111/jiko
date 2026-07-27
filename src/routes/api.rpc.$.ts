@@ -3,8 +3,11 @@ import '#/polyfill';
 import { RPCHandler } from '@orpc/server/fetch';
 import { createFileRoute } from '@tanstack/react-router';
 import router from '#/orpc/router';
+import { StrictGetMethodPlugin } from '@orpc/server/plugins';
 
-const handler = new RPCHandler(router);
+const handler = new RPCHandler(router, {
+	plugins: [new StrictGetMethodPlugin()],
+});
 
 async function handle({ request }: { request: Request }) {
 	const responseHeaders = new Headers();
@@ -27,6 +30,12 @@ export const Route = createFileRoute('/api/rpc/$')({
 	server: {
 		handlers: {
 			POST: handle,
+			GET: handle,
+			DELETE: handle,
+			PATCH: handle,
+			PUT: handle,
+			HEAD: handle,
+			OPTIONS: handle,
 		},
 	},
 });

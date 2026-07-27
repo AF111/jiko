@@ -1,5 +1,6 @@
 {
   "name": "jiko",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "imports": {
@@ -9,17 +10,21 @@
     "dev": "vite dev --port 3000",
     "generate-routes": "tsr generate",
     "build": "vite build",
-    "test": "node --experimental-strip-types src/lib/business-rules.test.js",
+    "build:staging": "CLOUDFLARE_ENV=staging APP_ENV=staging vite build",
+    "test": "node --experimental-strip-types --test src/lib/business-rules.test.js src/lib/country.test.js src/lib/customer-ordering-policy.test.js src/lib/db-errors.test.js src/lib/errors.test.js src/lib/image-file.test.js src/lib/payment-gateways.test.js src/lib/request-log.test.js",
     "preview": "vite preview",
-    "format": "biome format",
+    "format": "biome format --write",
     "lint": "biome lint",
     "check": "biome check",
     "deploy": "pnpm run build && wrangler deploy",
+    "deploy:staging": "pnpm run build:staging && wrangler deploy --env staging",
+    "deploy:staging:dry-run": "pnpm run build:staging && wrangler deploy --env staging --dry-run",
     "db:gen": "drizzle-kit generate",
-    "db:mig": "drizzle-kit migrate",
-    "db:mig:local": "wrangler d1 migrations apply jiko_db --local",
-    "db:mig:remote": "wrangler d1 migrations apply jiko_db --remote",
-    "db:push": "drizzle-kit push",
+    "db:check": "drizzle-kit check",
+    "db:mig": "wrangler d1 migrations apply DB --local",
+    "db:mig:local": "wrangler d1 migrations apply DB --local",
+    "db:mig:remote": "wrangler d1 migrations apply DB --remote",
+    "db:mig:staging": "wrangler d1 migrations apply DB --env staging --remote",
     "db:pull": "drizzle-kit pull",
     "db:studio": "drizzle-kit studio",
     "gen:types": "pnpx wrangler types",
@@ -50,12 +55,19 @@
     "@tanstack/react-table": "latest",
     "better-auth": "^1.6.25",
     "better-sqlite3": "^12.6.2",
+    "date-fns": "^4.4.0",
     "drizzle-orm": "0.45.2",
     "framer-motion": "^12.42.2",
+    "html-to-image": "^1.11.13",
+    "jspdf": "^4.2.1",
     "kysely": "0.29.4",
     "lucide-react": "^1.25.0",
+    "qr-code-styling": "^1.9.2",
     "react": "^19.2.0",
+    "react-day-picker": "^10.0.1",
     "react-dom": "^19.2.0",
+    "recharts": "^3.10.0",
+    "sonner": "^2.0.7",
     "tailwindcss": "^4.3.3",
     "ulidx": "^2.4.1",
     "zod": "^4.3.6"
@@ -77,14 +89,5 @@
     "typescript": "^6.0.2",
     "vite": "^8.0.0",
     "wrangler": "^4.113.0"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "esbuild",
-      "lightningcss",
-      "sharp",
-      "workerd",
-      "better-sqlite3"
-    ]
   }
 }

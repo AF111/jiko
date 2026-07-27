@@ -1,8 +1,50 @@
-import handler, { createServerEntry } from "@tanstack/react-start/server-entry";
-import { paraglideMiddleware } from "#/paraglide/server";
+import { env } from 'cloudflare:workers';
+import handler, { createServerEntry } from '@tanstack/react-start/server-entry';
+import { normalizeCountryCode } from '#/lib/country';
+import { release } from '#/lib/release';
+import { isAllowedRpcMethod, safeRequestLogPath } from '#/lib/request-log';
+import { paraglideMiddleware } from '#/paraglide/server';
 
 export default createServerEntry({
-	fetch(request) {
-		return paraglideMiddleware(request, () => handler.fetch(request));
+	async fetch(request) {
+		const url = new URL(request.url);
+		if (!isAllowedRpcMethod(url.pathname, request.method))
+			return new Response('Method Not Allowed', {
+				status: 405,
+				headers: { Allow: 'POST' },
+			});
+		const unsafeMethod = !['GET', 'HEAD', 'OPTIONS'].includes(request.method);
+		const browserCrossSite =
+			request.headers.get('sec-fetch-site') === 'cross-site';
+		const origin = request.headers.get('origin');
+		const apiKeyRequest = url.pathname.startsWith('/api/v1');
+		const invalidOrigin = Boolean(origin) && origin !== url.origin;
+		if (unsafeMethod && !apiKeyRequest && (browserCrossSite || invalidOrigin))
+			return new Response('Cross-site request blocked', { status: 403 });
+		const country = normalizeCountryCode(
+			(request as Request & { cf?: { country?: string } }).cf?.country ??
+				request.headers.get('cf-ipcountry'),
+		);
+		const environment = env.APP_ENV || release.buildEnvironment;
+		const logPath = safeRequestLogPath(url.pathname);
+		console.info(
+			`[Jiko] v${release.version} (${release.gitHash}) · ${environment} · ${request.method} ${logPath} · country=${country}`,
+		);
+		const response = await paraglideMiddleware(request, () =>
+			handler.fetch(request),
+		);
+		const containsPrivateDisplayData =
+			url.pathname.startsWith('/display/') ||
+			url.pathname.startsWith('/api/rpc');
+		if (!containsPrivateDisplayData) return response;
+		const headers = new Headers(response.headers);
+		headers.set('cache-control', 'no-store, private');
+		headers.set('referrer-policy', 'no-referrer');
+		headers.set('x-content-type-options', 'nosniff');
+		return new Response(response.body, {
+			status: response.status,
+			statusText: response.statusText,
+			headers,
+		});
 	},
 });

@@ -1,5 +1,15 @@
-import { adminRouter } from './admin'
+import { adminRouter } from './admin';
+import { activityRouter } from './activity';
+import { customerRouter } from './customer';
+import { financeRouter } from './finance';
+import { posRouter } from './pos';
+import { settingsRouter } from './settings';
 
 export default {
-  admin: adminRouter,
-}
+	activity: activityRouter,
+	admin: adminRouter,
+	customer: customerRouter,
+	finance: financeRouter,
+	pos: posRouter,
+	settings: settingsRouter,
+};

@@ -1,36 +1,72 @@
 import { createServerFn } from '@tanstack/react-start';
-import { getRequest } from '@tanstack/react-start/server';
+import { getRequest, setResponseHeader } from '@tanstack/react-start/server';
 import { and, asc, eq, inArray, isNull, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { auth } from '#/auth/auth';
 import { db } from '#/db';
 import {
 	categories,
+	diningFloors,
+	diningTables,
 	itemBranches,
 	itemCategories,
 	items,
+	restaurantHelpChannels,
 	restaurantMembers,
 	restaurants,
 	variantGroups,
 	variants,
 } from '#/db/schema';
 import { type LocalizedText, localizedText } from '#/lib/localized-text';
+import { nextOpeningAt } from '#/lib/customer-ordering-policy';
+import { helpChannelHref } from '#/lib/help-channels';
+import { openingStateAt } from '#/lib/opening-hours';
+import { paymentGatewayRegistry } from '#/lib/payment-gateways';
+import {
+	effectivePaymentMethods,
+	paymentConfigurationsForMethod,
+} from '#/lib/payment-settings.server';
+import { normalizeStorefrontStyle } from '#/lib/storefront-style';
 import { getLocale } from '#/paraglide/runtime';
+import { NO_BRANCH_ACCESS_MESSAGE, requireWorkspace } from '#/orpc/workspace';
 
 const publicText = (value: LocalizedText) => localizedText(value, getLocale());
+const publicBranch = (branch: typeof restaurants.$inferSelect) => ({
+	id: branch.id,
+	name: branch.name,
+	slug: branch.slug,
+	address: branch.address,
+	phone: branch.phone,
+	email: branch.email,
+	isPrimary: branch.isPrimary,
+	openingHours: branch.openingHours,
+	timeZone: branch.timeZone,
+});
 
 async function requireUser() {
 	const session = await auth.api.getSession({ headers: getRequest().headers });
 	if (!session?.user) throw new Error('Unauthorized');
+	if (session.session.posLocked) {
+		throw new Error(
+			'This session is locked to the POS. Enter your PIN at the POS to restore backoffice access.',
+		);
+	}
 	return session.user;
 }
 
 export const getSessionUser = createServerFn({ method: 'GET' }).handler(
 	async () => {
+		setResponseHeader('Cache-Control', 'private, no-store, max-age=0');
+		setResponseHeader('Vary', 'Cookie');
 		const session = await auth.api.getSession({
 			headers: getRequest().headers,
 		});
-		return session?.user ?? null;
+		return session
+			? {
+					...session.user,
+					posLocked: Boolean(session.session.posLocked),
+				}
+			: null;
 	},
 );
 
@@ -50,26 +86,59 @@ export const getPublicRestaurant = createServerFn({ method: 'GET' })
 				isNull(restaurants.parentRestaurantId),
 			),
 		});
-		if (!restaurant) return null;
-		const branches = await db
-			.select()
-			.from(restaurants)
-			.where(
-				or(
-					eq(restaurants.id, restaurant.id),
-					eq(restaurants.parentRestaurantId, restaurant.id),
+		if (!restaurant?.isPublished) return null;
+		const [branches, helpChannels] = await Promise.all([
+			db
+				.select()
+				.from(restaurants)
+				.where(
+					and(
+						eq(restaurants.isPublished, true),
+						or(
+							eq(restaurants.id, restaurant.id),
+							eq(restaurants.parentRestaurantId, restaurant.id),
+						),
+					),
+				)
+				.orderBy(asc(restaurants.name)),
+			db
+				.select()
+				.from(restaurantHelpChannels)
+				.where(
+					and(
+						eq(restaurantHelpChannels.restaurantId, restaurant.id),
+						eq(restaurantHelpChannels.enabled, true),
+					),
+				)
+				.orderBy(
+					asc(restaurantHelpChannels.sortOrder),
+					asc(restaurantHelpChannels.id),
 				),
-			)
-			.orderBy(asc(restaurants.name));
+		]);
 		const branch = branches.find((row) => row.isPrimary) ?? restaurant;
 		return {
-			...restaurant,
+			id: restaurant.id,
+			name: restaurant.name,
+			slug: restaurant.slug,
 			description: publicText(restaurant.description),
+			currency: restaurant.currency,
+			logoUrl: restaurant.logoUrl,
+			coverUrl: restaurant.coverUrl,
+			website: restaurant.website,
 			address: branch?.address || restaurant.address,
 			phone: branch?.phone || restaurant.phone,
 			email: branch?.email || restaurant.email,
+			storefrontStyle: normalizeStorefrontStyle(restaurant.storefrontStyle),
 			primaryBranchSlug: branch?.slug ?? restaurant.slug,
-			branches,
+			primaryBranch: publicBranch(branch),
+			branches: branches.map(publicBranch),
+			helpChannels: helpChannels.map((channel) => ({
+				id: channel.id,
+				type: channel.type,
+				label: channel.label,
+				value: channel.value,
+				href: helpChannelHref(channel),
+			})),
 		};
 	});
 
@@ -82,14 +151,17 @@ export const getPublicMenu = createServerFn({ method: 'GET' })
 				isNull(restaurants.parentRestaurantId),
 			),
 		});
-		if (!restaurant) return null;
+		if (!restaurant?.isPublished) return null;
 		const branchRows = await db
 			.select()
 			.from(restaurants)
 			.where(
-				or(
-					eq(restaurants.id, restaurant.id),
-					eq(restaurants.parentRestaurantId, restaurant.id),
+				and(
+					eq(restaurants.isPublished, true),
+					or(
+						eq(restaurants.id, restaurant.id),
+						eq(restaurants.parentRestaurantId, restaurant.id),
+					),
 				),
 			)
 			.orderBy(asc(restaurants.name));
@@ -155,30 +227,113 @@ export const getPublicMenu = createServerFn({ method: 'GET' })
 						),
 				])
 			: [[], [], []];
+		const [floors, tables] = await Promise.all([
+			db
+				.select()
+				.from(diningFloors)
+				.where(eq(diningFloors.restaurantId, branch.id))
+				.orderBy(asc(diningFloors.sortOrder), asc(diningFloors.name)),
+			db
+				.select()
+				.from(diningTables)
+				.where(
+					and(
+						eq(diningTables.restaurantId, branch.id),
+						eq(diningTables.isActive, true),
+					),
+				)
+				.orderBy(asc(diningTables.sortOrder), asc(diningTables.name)),
+		]);
+		const openState = openingStateAt(branch.openingHours, branch.timeZone);
+		const paymentConfigurations = await effectivePaymentMethods(
+			restaurant.id,
+			branch.id,
+		);
+		const paymentMethods = paymentConfigurations.flatMap((method) =>
+			paymentConfigurationsForMethod(method).flatMap((candidate) => {
+				const resolved = paymentGatewayRegistry.resolve(
+					[candidate.configuration],
+					'online',
+				)[0];
+				return resolved?.available
+					? [
+							{
+								provider: resolved.provider,
+								label: resolved.label,
+								kind: resolved.kind,
+								settlement: resolved.settlement,
+								accountId: candidate.accountId,
+								accountLabel: candidate.accountLabel,
+							},
+						]
+					: [];
+			}),
+		);
 		return {
 			restaurant: {
-				...restaurant,
+				id: restaurant.id,
+				name: restaurant.name,
+				slug: restaurant.slug,
 				description: publicText(restaurant.description),
+				currency: restaurant.currency,
+				logoUrl: restaurant.logoUrl,
+				storefrontStyle: normalizeStorefrontStyle(restaurant.storefrontStyle),
 			},
-			branches: branchRows,
-			branch,
+			branches: branchRows.map(publicBranch),
+			branch: {
+				...publicBranch(branch),
+				openState,
+			},
+			ordering: {
+				isOpen: openState.isOpen,
+				nextOpeningAt: openState.isOpen
+					? null
+					: nextOpeningAt(branch.openingHours, branch.timeZone),
+				paymentMethods,
+			},
 			categories: categoryRows.map((category) => ({
-				...category,
+				id: category.id,
 				name: publicText(category.name),
 			})),
 			items: itemRows.map((item) => ({
-				...item,
+				id: item.id,
 				name: publicText(item.name),
 				description: publicText(item.description),
+				salePrice: item.salePrice,
+				imageUrl: item.imageUrl,
+				trackInventory: item.trackInventory,
+				isOutOfStock: item.isOutOfStock,
+				isAvailable: item.isAvailable,
+				onlineOrderingEnabled: item.onlineOrderingEnabled,
 			})),
-			categoryAssignments,
+			categoryAssignments: categoryAssignments.map((assignment) => ({
+				itemId: assignment.itemId,
+				categoryId: assignment.categoryId,
+			})),
 			variantGroups: groupRows.map((group) => ({
-				...group,
+				id: group.id,
+				itemId: group.itemId,
 				name: publicText(group.name),
+				displayType: group.displayType,
 			})),
 			variants: variantRows.map((variant) => ({
-				...variant,
+				id: variant.id,
+				itemId: variant.itemId,
+				groupId: variant.groupId,
 				name: publicText(variant.name),
+				salePrice: variant.salePrice,
+				isAddonPrice: variant.isAddonPrice,
+				isAvailable: variant.isAvailable,
+			})),
+			floors: floors.map((floor) => ({
+				id: floor.id,
+				name: floor.name,
+			})),
+			tables: tables.map((table) => ({
+				id: table.id,
+				floorId: table.floorId,
+				name: table.name,
+				seats: table.seats,
 			})),
 		};
 	});
@@ -186,45 +341,82 @@ export const getPublicMenu = createServerFn({ method: 'GET' })
 export const getDashboard = createServerFn({ method: 'GET' }).handler(
 	async () => {
 		const user = await requireUser();
-		let restaurant = await db.query.restaurants.findFirst({
-			where: and(
-				eq(restaurants.ownerId, user.id),
-				isNull(restaurants.parentRestaurantId),
-			),
-		});
-		let role: 'cashier' | 'sales_manager' | 'admin' | 'super_admin' =
-			'super_admin';
-		if (!restaurant) {
-			const membership = await db.query.restaurantMembers.findFirst({
-				where: eq(restaurantMembers.userId, user.id),
-			});
-			if (membership) {
-				restaurant = await db.query.restaurants.findFirst({
-					where: and(
-						eq(restaurants.id, membership.restaurantId),
-						isNull(restaurants.parentRestaurantId),
-					),
+		let workspace: Awaited<ReturnType<typeof requireWorkspace>>;
+		try {
+			workspace = await requireWorkspace(getRequest().headers);
+		} catch (cause) {
+			const message = cause instanceof Error ? cause.message : '';
+			if (message === 'Create your restaurant first')
+				return {
+					user,
+					restaurant: null,
+					role: null,
+					canManageAllBranches: false,
+					branches: [] as (typeof restaurants.$inferSelect)[],
+					primaryBranch: null,
+					activeBranch: null,
+					categories: [],
+					items: [],
+				};
+			if (message === NO_BRANCH_ACCESS_MESSAGE) {
+				const membership = await db.query.restaurantMembers.findFirst({
+					where: eq(restaurantMembers.userId, user.id),
 				});
-				role = membership.role;
+				const restaurant = membership
+					? await db.query.restaurants.findFirst({
+							where: and(
+								eq(restaurants.id, membership.restaurantId),
+								isNull(restaurants.parentRestaurantId),
+							),
+						})
+					: null;
+				if (membership && restaurant)
+					return {
+						user,
+						restaurant,
+						role: membership.role,
+						canManageAllBranches: false,
+						branches: [] as (typeof restaurants.$inferSelect)[],
+						primaryBranch: null,
+						activeBranch: null,
+						categories: [],
+						items: [],
+					};
 			}
+			throw cause;
 		}
-		if (!restaurant)
-			return { user, restaurant: null, role: null, categories: [], items: [] };
 
-		const categoryRows = await db
-			.select()
-			.from(categories)
-			.where(eq(categories.restaurantId, restaurant.id))
-			.orderBy(asc(categories.sortOrder), asc(categories.name));
-		const itemRows = await db
-			.select()
-			.from(items)
-			.where(eq(items.restaurantId, restaurant.id))
-			.orderBy(asc(items.sortOrder), asc(items.name));
+		const [categoryRows, itemRows, businessBranchRows] = await Promise.all([
+			db
+				.select()
+				.from(categories)
+				.where(eq(categories.restaurantId, workspace.business.id))
+				.orderBy(asc(categories.sortOrder), asc(categories.name)),
+			db
+				.select()
+				.from(items)
+				.where(eq(items.restaurantId, workspace.business.id))
+				.orderBy(asc(items.sortOrder), asc(items.name)),
+			db
+				.select({ id: restaurants.id })
+				.from(restaurants)
+				.where(
+					or(
+						eq(restaurants.id, workspace.business.id),
+						eq(restaurants.parentRestaurantId, workspace.business.id),
+					),
+				),
+		]);
 		return {
 			user,
-			restaurant,
-			role,
+			restaurant: workspace.business,
+			role: workspace.role,
+			canManageAllBranches: businessBranchRows.every((branch) =>
+				workspace.branches.some((accessible) => accessible.id === branch.id),
+			),
+			branches: workspace.branches,
+			primaryBranch: workspace.primaryBranch,
+			activeBranch: workspace.activeBranch,
 			categories: categoryRows,
 			items: itemRows,
 		};

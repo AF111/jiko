@@ -1,10 +1,10 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
 	createFileRoute,
 	Link,
 	notFound,
 	useNavigate,
 } from '@tanstack/react-router';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Layers3 } from 'lucide-react';
 import {
 	EmptyState,
@@ -12,6 +12,8 @@ import {
 	PageLoading,
 } from '#/components/admin/admin-ui';
 import { orpc } from '#/orpc/client';
+import { notifySuccess } from '#/lib/feedback';
+import { m } from '#/paraglide/messages';
 import { CategoryForm } from './dashboard.categories.index';
 
 export const Route = createFileRoute('/dashboard/categories/$categorySlug')({
@@ -68,8 +70,12 @@ function CategoryEditorPage() {
 						queryKey: orpc.admin.inventory.key(),
 					});
 					await client.invalidateQueries({
+						queryKey: orpc.admin.listCategories.key(),
+					});
+					await client.invalidateQueries({
 						queryKey: orpc.admin.overview.key(),
 					});
+					notifySuccess(m.category_saved());
 					await navigate({ to: '/dashboard/categories' });
 				}}
 			/>

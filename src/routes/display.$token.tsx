@@ -1,0 +1,430 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { createFileRoute } from '@tanstack/react-router';
+import {
+	BellRing,
+	Check,
+	ChefHat,
+	Clock3,
+	Flame,
+	LoaderCircle,
+	ShieldCheck,
+	Sparkles,
+	UtensilsCrossed,
+	Volume2,
+	VolumeX,
+} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { playPosFeedback } from '#/lib/pos-feedback';
+import { orpc, type client as orpcClient } from '#/orpc/client';
+import { m } from '#/paraglide/messages';
+import { getLocale } from '#/paraglide/runtime';
+import {
+	KitchenOrderCard,
+	type KitchenStatus,
+	kitchenStatusStyles,
+} from './kitchen';
+
+export const Route = createFileRoute('/display/$token')({
+	head: () => ({
+		meta: [
+			{ title: `${m.customer_order_display()} · Jiko` },
+			{ name: 'robots', content: 'noindex, nofollow, noarchive' },
+			{ name: 'referrer', content: 'no-referrer' },
+		],
+	}),
+	component: TokenDisplay,
+});
+
+type DisplayData = Awaited<ReturnType<typeof orpcClient.pos.displayData>>;
+type KitchenData = Extract<DisplayData, { type: 'kitchen' }>;
+
+function TokenDisplay() {
+	const { token } = Route.useParams();
+	const [now, setNow] = useState(() => new Date());
+	const query = useQuery({
+		...orpc.pos.displayData.queryOptions({ input: { token } }),
+		refetchInterval: 2500,
+		refetchIntervalInBackground: true,
+		retry: false,
+	});
+
+	useEffect(() => {
+		const interval = window.setInterval(() => setNow(new Date()), 1000);
+		return () => window.clearInterval(interval);
+	}, []);
+
+	if (query.isPending)
+		return (
+			<div className="grid min-h-screen place-items-center bg-[var(--bg-dark)] text-white">
+				<div className="text-center">
+					<LoaderCircle className="mx-auto animate-spin text-brand" size={38} />
+					<p className="mt-4 text-sm font-bold text-white/50">
+						{m.refreshing()}
+					</p>
+				</div>
+			</div>
+		);
+
+	if (query.error || !query.data)
+		return (
+			<div className="grid min-h-screen place-items-center bg-[var(--bg-dark)] p-6 text-white">
+				<div className="max-w-lg text-center">
+					<span className="mx-auto grid size-20 place-items-center rounded-[1.75rem] bg-white/8">
+						<UtensilsCrossed className="text-brand" size={34} />
+					</span>
+					<h1 className="mt-6 text-3xl font-black">
+						{m.invalid_display_link()}
+					</h1>
+					<p className="mt-3 text-base leading-7 text-white/50">
+						{m.invalid_display_link_hint()}
+					</p>
+				</div>
+			</div>
+		);
+
+	if (query.data.type === 'kitchen')
+		return (
+			<KitchenTokenDisplay
+				token={token}
+				data={query.data}
+				refreshing={query.isFetching}
+				now={now}
+			/>
+		);
+
+	const restaurant = query.data.restaurant;
+	return (
+		<div className="min-h-screen overflow-hidden bg-[var(--bg-dark)] text-white">
+			<div className="pointer-events-none fixed inset-0 opacity-30">
+				<div className="absolute -left-40 -top-40 size-[34rem] rounded-full bg-orange-500/30 blur-[120px]" />
+				<div className="absolute -bottom-48 -right-40 size-[38rem] rounded-full bg-emerald-500/25 blur-[130px]" />
+			</div>
+			<header className="relative z-10 border-b border-white/8 bg-[var(--bg-dark)]/80 px-5 py-4 backdrop-blur-xl sm:px-8">
+				<div className="mx-auto flex max-w-[1600px] items-center gap-4">
+					{restaurant.logoUrl ? (
+						<div className="grid size-14 shrink-0 place-items-center overflow-hidden rounded-2xl bg-white p-1 shadow-xl">
+							<img
+								src={restaurant.logoUrl}
+								alt=""
+								className="size-full object-contain"
+							/>
+						</div>
+					) : (
+						<span className="grid size-14 shrink-0 place-items-center rounded-2xl bg-brand text-white shadow-xl shadow-secondary/20">
+							<UtensilsCrossed size={24} />
+						</span>
+					)}
+					<div className="min-w-0 flex-1">
+						<h1 className="truncate text-xl font-black sm:text-2xl">
+							{restaurant.name}
+						</h1>
+						<p className="truncate text-xs font-semibold text-white/45 sm:text-sm">
+							{query.data.branch.name} · {m.customer_order_display()}
+						</p>
+					</div>
+					<div className="hidden items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-2 text-xs font-bold text-white/60 sm:flex">
+						<span className="size-2 animate-pulse rounded-full bg-emerald-400" />
+						{m.live()}
+					</div>
+					<div className="flex items-center gap-2 font-mono text-lg font-black sm:text-2xl">
+						<Clock3 className="hidden text-brand sm:block" size={20} />
+						{now.toLocaleTimeString(getLocale(), {
+							hour: '2-digit',
+							minute: '2-digit',
+						})}
+					</div>
+				</div>
+			</header>
+
+			<main className="relative z-10 mx-auto grid max-w-[1600px] gap-5 p-4 sm:p-7 lg:grid-cols-2">
+				<DisplayColumn
+					title={m.preparing_orders()}
+					hint={m.preparing_hint()}
+					icon={<ChefHat size={24} />}
+					orders={query.data.preparing}
+					tone="preparing"
+				/>
+				<DisplayColumn
+					title={m.ready_orders()}
+					hint={m.ready_hint()}
+					icon={<Check size={24} />}
+					orders={query.data.ready}
+					tone="ready"
+				/>
+			</main>
+			<footer className="relative z-10 flex items-center justify-center gap-2 px-5 pb-5 text-xs font-semibold text-white/25">
+				<ShieldCheck size={14} /> {m.display_read_only()} · Jiko
+			</footer>
+		</div>
+	);
+}
+
+function KitchenTokenDisplay({
+	token,
+	data,
+	refreshing,
+	now,
+}: {
+	token: string;
+	data: KitchenData;
+	refreshing: boolean;
+	now: Date;
+}) {
+	const client = useQueryClient();
+	const [sound, setSound] = useState(true);
+	const [feedback, setFeedback] = useState<string | null>(null);
+	const seenOrders = useRef<Set<string> | null>(null);
+	const update = useMutation(
+		orpc.pos.updateDisplayKitchenStatus.mutationOptions(),
+	);
+
+	useEffect(() => {
+		const current = new Set(data.orders.map((order) => order.id));
+		if (
+			seenOrders.current &&
+			data.orders.some(
+				(order) =>
+					order.kitchenStatus === 'to_cook' &&
+					!seenOrders.current?.has(order.id),
+			)
+		)
+			playPosFeedback('kitchen', sound);
+		seenOrders.current = current;
+	}, [data.orders, sound]);
+
+	const moveOrder = async (
+		order: KitchenData['orders'][number],
+		kitchenStatus: KitchenStatus,
+	) => {
+		setFeedback(null);
+		try {
+			await update.mutateAsync({
+				token,
+				orderId: order.id,
+				kitchenStatus,
+			});
+			playPosFeedback(kitchenStatus === 'done' ? 'success' : 'tap', sound);
+			setFeedback(
+				order.kitchenStatus === 'done' && kitchenStatus === 'cooking'
+					? m.order_recalled()
+					: m.order_updated(),
+			);
+			await client.invalidateQueries({
+				queryKey: orpc.pos.displayData.key(),
+			});
+		} catch (cause) {
+			playPosFeedback('error', sound);
+			setFeedback(
+				cause instanceof Error ? cause.message : m.unable_update_order(),
+			);
+		}
+	};
+
+	const columns: Array<{
+		status: KitchenStatus;
+		title: string;
+		icon: typeof BellRing;
+	}> = [
+		{ status: 'to_cook', title: m.to_cook(), icon: BellRing },
+		{ status: 'cooking', title: m.cooking(), icon: Flame },
+		{ status: 'done', title: m.ready(), icon: Check },
+	];
+
+	return (
+		<div className="min-h-screen bg-[var(--bg-dark)] text-neutral-900">
+			<header className="sticky top-0 z-30 border-b border-white/10 bg-[var(--bg-dark)]/95 px-4 py-3 text-white backdrop-blur-xl sm:px-6">
+				<div className="mx-auto flex max-w-[1800px] items-center gap-3">
+					{data.restaurant.logoUrl ? (
+						<span className="grid size-11 shrink-0 place-items-center overflow-hidden rounded-2xl bg-white p-1">
+							<img
+								src={data.restaurant.logoUrl}
+								alt=""
+								className="size-full object-contain"
+							/>
+						</span>
+					) : (
+						<span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-brand text-white">
+							<ChefHat size={22} />
+						</span>
+					)}
+					<div className="min-w-0 flex-1">
+						<h1 className="truncate text-base font-black sm:text-lg">
+							{data.restaurant.name} · {m.kitchen()}
+						</h1>
+						<p className="truncate text-xs text-white/50">
+							{data.branch.name} · {m.kitchen_display_description()}
+						</p>
+					</div>
+					<button
+						type="button"
+						onClick={() => {
+							setSound((value) => !value);
+							playPosFeedback('tap', !sound);
+						}}
+						className="grid size-11 place-items-center rounded-xl border border-white/10 bg-white/10"
+						aria-label={sound ? m.disable_sounds() : m.enable_sounds()}
+					>
+						{sound ? <Volume2 size={18} /> : <VolumeX size={18} />}
+					</button>
+					<div className="hidden h-11 items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3 sm:flex">
+						<Clock3 size={16} className="text-brand" />
+						<span className="font-mono text-sm font-bold">
+							{now.toLocaleTimeString(getLocale(), {
+								hour: '2-digit',
+								minute: '2-digit',
+								second: '2-digit',
+							})}
+						</span>
+					</div>
+				</div>
+			</header>
+			<main className="mx-auto max-w-[1800px] p-3 sm:p-5">
+				<div className="mb-3 flex min-h-6 items-center justify-between gap-3 px-1">
+					<p className="text-xs font-semibold text-white/45">
+						<span className="mr-2 inline-block size-2 animate-pulse rounded-full bg-emerald-400" />
+						{refreshing ? m.refreshing() : m.updated_just_now()}
+					</p>
+					{feedback && (
+						<p className="rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-white/75">
+							{feedback}
+						</p>
+					)}
+				</div>
+				<div className="grid items-start gap-3 xl:grid-cols-3">
+					{columns.map(({ status, title, icon: Icon }) => {
+						const orders = data.orders.filter(
+							(order) => order.kitchenStatus === status,
+						);
+						return (
+							<section
+								key={status}
+								className={`min-h-[32rem] rounded-[1.5rem] border p-3 ${kitchenStatusStyles[status]}`}
+							>
+								<div className="mb-3 flex items-center gap-2 px-2 py-1">
+									<span className="grid size-9 place-items-center rounded-xl bg-white shadow-sm">
+										<Icon size={17} />
+									</span>
+									<h2 className="text-sm font-black uppercase tracking-[0.14em]">
+										{title}
+									</h2>
+									<span className="ml-auto grid min-w-8 place-items-center rounded-full bg-white px-2 py-1 text-xs font-black shadow-sm">
+										{orders.length}
+									</span>
+								</div>
+								<div className="grid gap-3 md:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
+									{orders.map((order) => (
+										<KitchenOrderCard
+											key={order.id}
+											order={order}
+											pending={update.isPending}
+											onMove={moveOrder}
+										/>
+									))}
+								</div>
+								{!orders.length && (
+									<div className="grid min-h-56 place-items-center rounded-2xl border border-dashed border-black/10 bg-white/30 p-6 text-center">
+										<div>
+											<UtensilsCrossed
+												className="mx-auto text-black/20"
+												size={28}
+											/>
+											<p className="mt-3 text-sm font-bold text-black/35">
+												{m.waiting_for_orders()}
+											</p>
+										</div>
+									</div>
+								)}
+							</section>
+						);
+					})}
+				</div>
+			</main>
+			<footer className="flex items-center justify-center gap-2 px-5 pb-5 text-xs font-semibold text-white/25">
+				<ShieldCheck size={14} /> {m.kitchen_status_access_only()} · Jiko
+			</footer>
+		</div>
+	);
+}
+
+function DisplayColumn({
+	title,
+	hint,
+	icon,
+	orders,
+	tone,
+}: {
+	title: string;
+	hint: string;
+	icon: React.ReactNode;
+	orders: Array<{ id: string; orderNumber: number; alias: string | null }>;
+	tone: 'preparing' | 'ready';
+}) {
+	const ready = tone === 'ready';
+	return (
+		<section
+			className={`min-h-[34rem] rounded-[2rem] border p-4 shadow-2xl backdrop-blur sm:p-6 ${
+				ready
+					? 'border-emerald-400/20 bg-emerald-400/8'
+					: 'border-orange-400/20 bg-orange-400/8'
+			}`}
+		>
+			<div className="flex items-center gap-4">
+				<span
+					className={`grid size-14 place-items-center rounded-2xl ${
+						ready
+							? 'bg-emerald-400 text-neutral-950'
+							: 'bg-orange-500 text-white'
+					}`}
+				>
+					{icon}
+				</span>
+				<div>
+					<h2 className="text-xl font-black sm:text-2xl">{title}</h2>
+					<p className="mt-0.5 text-sm font-medium text-white/45">{hint}</p>
+				</div>
+				<span className="ml-auto grid min-w-11 place-items-center rounded-full bg-white/10 px-3 py-2 text-base font-black">
+					{orders.length}
+				</span>
+			</div>
+			{orders.length ? (
+				<div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
+					{orders.map((order) => {
+						const label =
+							order.alias?.trim() || String(order.orderNumber).padStart(3, '0');
+						return (
+							<div
+								key={order.id}
+								className={`relative grid min-h-28 place-items-center overflow-hidden rounded-2xl border text-center shadow-lg transition ${
+									ready
+										? 'animate-[pulse_2.5s_ease-in-out_1] border-emerald-300/30 bg-emerald-400 text-neutral-950'
+										: 'border-white/10 bg-white/8'
+								}`}
+							>
+								{ready && (
+									<Sparkles
+										className="absolute right-2 top-2 opacity-50"
+										size={16}
+									/>
+								)}
+								<span className="px-2 text-2xl font-black tracking-tight sm:text-3xl">
+									#{label}
+								</span>
+							</div>
+						);
+					})}
+				</div>
+			) : (
+				<div className="grid min-h-[26rem] place-items-center text-center">
+					<div>
+						<span className="mx-auto grid size-16 place-items-center rounded-2xl bg-white/5 text-white/20">
+							{ready ? <Check size={27} /> : <ChefHat size={27} />}
+						</span>
+						<p className="mt-4 text-sm font-bold text-white/30">
+							{m.orders_will_appear()}
+						</p>
+					</div>
+				</div>
+			)}
+		</section>
+	);
+}

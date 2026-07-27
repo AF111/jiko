@@ -31,7 +31,7 @@ CREATE TABLE `__new_variants` (
 	FOREIGN KEY (`item_id`) REFERENCES `items`(`id`) ON UPDATE no action ON DELETE cascade
 );
 --> statement-breakpoint
-INSERT INTO `__new_variants`("id", "restaurant_id", "item_id", "name", "sku", "cost_price", "sale_price", "stock", "is_available") SELECT "id", "restaurant_id", "item_id", "name", "sku", "cost_price", "sale_price", "stock", "is_available" FROM `variants`;--> statement-breakpoint
+INSERT INTO `__new_variants`("id", "restaurant_id", "item_id", "name", "sku", "cost_price", "sale_price", "stock", "is_available") SELECT "id", "restaurant_id", "product_id", "name", "sku", "cost_price", "sale_price", "stock", "is_available" FROM `variants`;--> statement-breakpoint
 DROP TABLE `variants`;--> statement-breakpoint
 ALTER TABLE `__new_variants` RENAME TO `variants`;--> statement-breakpoint
 CREATE INDEX `variants_restaurant_idx` ON `variants` (`restaurant_id`);--> statement-breakpoint

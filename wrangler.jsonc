@@ -16,11 +16,70 @@
 	],
 	"r2_buckets": [
 		{
-			"binding": "MENU_IMAGES",
+			"binding": "JIKO_PUBLIC_BUCKET",
 			"bucket_name": "jiko-menu-images"
 		}
 	],
+	"send_email": [
+		{
+			"name": "AUTH_EMAIL",
+			"allowed_sender_addresses": [
+				"login@jiko.so"
+			]
+		}
+	],
 	"vars": {
-		"R2_PUBLIC_URL": "https://images.example.com"
+		"APP_ENV": "production",
+		"AUTH_EMAIL_FROM": "login@jiko.so",
+		"R2_PUBLIC_URL": "https://cdn.jiko.so"
+	},
+	"env": {
+		"staging": {
+			"name": "jiko-staging",
+			"workers_dev": false,
+			"routes": [
+				{
+					"pattern": "stagingng.jiko.so",
+					"custom_domain": true
+				}
+			],
+			"d1_databases": [
+				{
+					"binding": "DB",
+					"database_name": "jiko-staging-db",
+					"migrations_dir": "drizzle",
+					"database_id": "4e88fd7a-6419-4228-9215-3fbc9dd54622"
+				}
+			],
+			"r2_buckets": [
+				{
+					"binding": "JIKO_PUBLIC_BUCKET",
+					"bucket_name": "jiko-staging-public"
+				}
+			],
+			"send_email": [
+				{
+					"name": "AUTH_EMAIL",
+					"allowed_sender_addresses": [
+						"login@jiko.so"
+					]
+				}
+			],
+			"vars": {
+				"APP_ENV": "staging",
+				"AUTH_EMAIL_FROM": "login@jiko.so",
+				"BETTER_AUTH_URL": "https://stagingng.jiko.so",
+				"R2_PUBLIC_URL": "https://stagingng.jiko.so/api/images"
+			},
+			"secrets": {
+				"required": [
+					"BETTER_AUTH_SECRET",
+					"CUSTOMER_AUTH_SECRET"
+				]
+			}
+		}
+	},
+	"observability": {
+		"enabled": true
 	}
 }

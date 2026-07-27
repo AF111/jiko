@@ -1,10 +1,10 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
 	createFileRoute,
 	Link,
 	notFound,
 	useNavigate,
 } from '@tanstack/react-router';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Boxes, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import {
@@ -13,11 +13,15 @@ import {
 	PageHeader,
 	PageLoading,
 } from '#/components/admin/admin-ui';
-import { orpc } from '#/orpc/client';
-import { ItemForm } from './dashboard.items.index';
 import { DeleteConfirmDialog } from '#/components/admin/delete-confirm-dialog';
-import { destructiveFeedback, successFeedback } from '#/lib/feedback';
+import {
+	destructiveFeedback,
+	notifyError,
+	notifySuccess,
+} from '#/lib/feedback';
+import { orpc } from '#/orpc/client';
 import { m } from '#/paraglide/messages';
+import { ItemForm } from './dashboard.items.index';
 
 export const Route = createFileRoute('/dashboard/items/$itemSlug')({
 	component: ItemEditorPage,
@@ -36,6 +40,7 @@ function ItemEditorPage() {
 	const refresh = () =>
 		Promise.all([
 			queryClient.invalidateQueries({ queryKey: orpc.admin.inventory.key() }),
+			queryClient.invalidateQueries({ queryKey: orpc.admin.listItems.key() }),
 			queryClient.invalidateQueries({ queryKey: orpc.admin.overview.key() }),
 		]);
 	const create = useMutation(orpc.admin.createItem.mutationOptions());
@@ -59,7 +64,7 @@ function ItemEditorPage() {
 		return (
 			<EmptyState
 				icon={<Boxes />}
-				title="Unable to load item"
+				title={m.unable_load_item()}
 				description={query.error.message}
 			/>
 		);
@@ -72,24 +77,23 @@ function ItemEditorPage() {
 	return (
 		<>
 			<PageHeader
-				eyebrow="Catalog / Items"
-				title={item ? item.name.en : 'New item'}
+				eyebrow={m.catalog_items()}
+				title={item ? item.name.en : m.new_item()}
 				description={
-					item
-						? 'Edit item details, branch availability, and variants.'
-						: 'Create the item first. Its URL slug is generated automatically from the name.'
+					item ? m.edit_item_description() : m.new_item_description()
 				}
 				action={
 					<Link
 						to="/dashboard/items"
 						className="inline-flex h-10 items-center gap-2 rounded-lg border px-4 text-sm font-bold"
 					>
-						<ArrowLeft size={16} /> All items
+						<ArrowLeft size={16} /> {m.all_items()}
 					</Link>
 				}
 			/>
 			{feedback && <Feedback {...feedback} />}
 			<ItemForm
+				key={item?.id ?? 'new-item'}
 				item={item ?? null}
 				data={query.data}
 				onCancel={() => navigate({ to: '/dashboard/items' })}
@@ -99,8 +103,8 @@ function ItemEditorPage() {
 						if (item) {
 							await update.mutateAsync({ ...value, id: item.id });
 							await refresh();
-							successFeedback();
-							setFeedback({ kind: 'success', message: 'Item saved' });
+							notifySuccess(m.item_saved());
+							setFeedback(null);
 						} else {
 							const created = await create.mutateAsync(value);
 							await refresh();
@@ -112,7 +116,7 @@ function ItemEditorPage() {
 							);
 							if (!createdItem)
 								throw new Error('Item was created but could not be reloaded');
-							successFeedback();
+							notifySuccess(m.item_created());
 							await navigate({
 								to: '/dashboard/items/$itemSlug',
 								params: { itemSlug: createdItem.slug },
@@ -120,10 +124,11 @@ function ItemEditorPage() {
 							});
 						}
 					} catch (cause) {
+						notifyError(cause, m.unable_save_item());
 						setFeedback({
 							kind: 'error',
 							message:
-								cause instanceof Error ? cause.message : 'Unable to save item',
+								cause instanceof Error ? cause.message : m.unable_save_item(),
 						});
 					}
 				}}
@@ -131,15 +136,14 @@ function ItemEditorPage() {
 					try {
 						await createVariant.mutateAsync(value);
 						await refresh();
-						successFeedback();
-						setFeedback({ kind: 'success', message: 'Variant added' });
+						notifySuccess(m.variant_added());
+						setFeedback(null);
 					} catch (cause) {
+						notifyError(cause, m.unable_add_variant());
 						setFeedback({
 							kind: 'error',
 							message:
-								cause instanceof Error
-									? cause.message
-									: 'Unable to add variant',
+								cause instanceof Error ? cause.message : m.unable_add_variant(),
 						});
 						throw cause;
 					}
@@ -147,31 +151,35 @@ function ItemEditorPage() {
 				onCreateVariantGroup={async (value) => {
 					await createVariantGroup.mutateAsync(value);
 					await refresh();
-					setFeedback({ kind: 'success', message: 'Variant group added' });
+					notifySuccess(m.variant_group_added());
+					setFeedback(null);
 				}}
 				onUpdateVariantGroup={async (value) => {
 					await updateVariantGroup.mutateAsync(value);
 					await refresh();
-					setFeedback({ kind: 'success', message: 'Variant group saved' });
+					notifySuccess(m.variant_group_saved());
+					setFeedback(null);
 				}}
 				onDeleteVariantGroup={async (value) => {
 					await deleteVariantGroup.mutateAsync(value);
 					await refresh();
-					setFeedback({ kind: 'success', message: 'Variant group deleted' });
+					notifySuccess(m.variant_group_deleted());
+					setFeedback(null);
 				}}
 				onUpdateVariant={async (value) => {
 					try {
 						await updateVariant.mutateAsync(value);
 						await refresh();
-						successFeedback();
-						setFeedback({ kind: 'success', message: 'Variant saved' });
+						notifySuccess(m.variant_saved());
+						setFeedback(null);
 					} catch (cause) {
+						notifyError(cause, m.unable_save_variant());
 						setFeedback({
 							kind: 'error',
 							message:
 								cause instanceof Error
 									? cause.message
-									: 'Unable to save variant',
+									: m.unable_save_variant(),
 						});
 						throw cause;
 					}
@@ -179,25 +187,24 @@ function ItemEditorPage() {
 				onDeleteVariant={async (value) => {
 					await deleteVariant.mutateAsync(value);
 					await refresh();
-					successFeedback();
-					setFeedback({ kind: 'success', message: 'Variant deleted' });
+					notifySuccess(m.variant_deleted());
+					setFeedback(null);
 				}}
 			/>
 			{item && (
-				<div className="mt-6 rounded-xl border border-red-200 bg-red-50 p-5">
-					<h2 className="font-bold text-red-800">Delete item</h2>
-					<p className="mt-1 text-sm text-red-700">
-						This permanently removes the item, its variants, and branch
-						assignments.
+				<div className="mt-6 rounded-ui border border-accent/30 bg-danger-tint p-5">
+					<h2 className="font-bold text-accent">{m.delete_item()}</h2>
+					<p className="mt-1 text-sm text-foreground">
+						{m.delete_item_description()}
 					</p>
 					<button
 						type="button"
 						disabled={remove.isPending}
 						onClick={() => setConfirmDelete(true)}
-						className="mt-4 inline-flex h-10 items-center gap-2 rounded-lg bg-red-600 px-4 text-sm font-bold text-white disabled:opacity-50"
+						className="ui-button ui-button--danger mt-4"
 					>
 						<Trash2 size={15} />{' '}
-						{remove.isPending ? 'Deleting…' : 'Delete item'}
+						{remove.isPending ? m.deleting() : m.delete_item()}
 					</button>
 				</div>
 			)}
@@ -214,16 +221,17 @@ function ItemEditorPage() {
 							await remove.mutateAsync({ id: item.id });
 							destructiveFeedback();
 							await refresh();
-							successFeedback();
+							notifySuccess(m.item_deleted());
 							await navigate({ to: '/dashboard/items', replace: true });
 						} catch (cause) {
+							notifyError(cause, m.unable_delete_item());
 							setConfirmDelete(false);
 							setFeedback({
 								kind: 'error',
 								message:
 									cause instanceof Error
 										? cause.message
-										: 'Unable to delete item',
+										: m.unable_delete_item(),
 							});
 						}
 					}}

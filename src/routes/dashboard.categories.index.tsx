@@ -1,51 +1,82 @@
-import { createFileRoute, Link } from '@tanstack/react-router';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Layers3, Pencil, Plus, Trash2 } from 'lucide-react';
+import {
+	useInfiniteQuery,
+	useMutation,
+	useQueryClient,
+} from '@tanstack/react-query';
+import { createFileRoute, getRouteApi, Link } from '@tanstack/react-router';
+import { Layers3, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import { useAppForm } from '#/components/admin/app-form';
+import { z } from 'zod';
 import {
 	Card,
 	CardHeader,
 	EmptyState,
-	Feedback,
 	FormError,
+	InfiniteListFooter,
+	ListToolbar,
 	PageHeader,
 	PageLoading,
+	buttonClassName,
+	useDebouncedValue,
 } from '#/components/admin/admin-ui';
+import {
+	fieldErrorMessage,
+	submitFormAndFocusFirstError,
+	useAppForm,
+} from '#/components/admin/app-form';
 import { ImageUpload } from '#/components/admin/image-upload';
 import { LocalizedTextField } from '#/components/admin/localized-text-field';
-import { orpc } from '#/orpc/client';
 import { errorMessage } from '#/lib/errors';
+import { notifyError, notifySuccess } from '#/lib/feedback';
 import type { LocalizedText } from '#/lib/localized-text';
+import { orpc } from '#/orpc/client';
 import { m } from '#/paraglide/messages';
 
 export const Route = createFileRoute('/dashboard/categories/')({
+	validateSearch: z.object({
+		q: z.string().optional().catch(''),
+		image: z.enum(['all', 'with', 'without']).optional().catch('all'),
+	}),
 	component: CategoriesPage,
 });
 
 function CategoriesPage() {
 	const client = useQueryClient();
-	const query = useQuery(orpc.admin.inventory.queryOptions());
-	const [feedback, setFeedback] = useState<{
-		kind: 'success' | 'error';
-		message: string;
-	} | null>(null);
+	const dashboard = getRouteApi('/dashboard').useLoaderData();
+	const routeSearch = Route.useSearch();
+	const search = {
+		q: routeSearch.q ?? '',
+		image: routeSearch.image ?? 'all',
+	};
+	const navigate = Route.useNavigate();
+	const debouncedSearch = useDebouncedValue(search.q);
+	const query = useInfiniteQuery(
+		orpc.admin.listCategories.infiniteOptions({
+			input: (cursor: string | null) => ({
+				cursor: cursor ?? undefined,
+				limit: 20,
+				search: debouncedSearch,
+				branchId: dashboard.activeBranch?.id,
+				image: search.image,
+			}),
+			initialPageParam: null,
+			getNextPageParam: (page) => page.nextCursor ?? undefined,
+			placeholderData: (previous) => previous,
+		}),
+	);
 	const refresh = () =>
 		Promise.all([
 			client.invalidateQueries({ queryKey: orpc.admin.inventory.key() }),
+			client.invalidateQueries({ queryKey: orpc.admin.listCategories.key() }),
 			client.invalidateQueries({ queryKey: orpc.admin.overview.key() }),
 		]);
 	const remove = useMutation(
 		orpc.admin.deleteCategory.mutationOptions({
 			onSuccess: async () => {
 				await refresh();
-				setFeedback({
-					kind: 'success',
-					message: 'Category deleted. Its items are now uncategorized.',
-				});
+				notifySuccess(m.category_deleted());
 			},
-			onError: (error) =>
-				setFeedback({ kind: 'error', message: error.message }),
+			onError: (error) => notifyError(error, m.unable_delete_category()),
 		}),
 	);
 	if (query.isPending) return <PageLoading />;
@@ -67,88 +98,133 @@ function CategoriesPage() {
 					<Link
 						to="/dashboard/categories/$categorySlug"
 						params={{ categorySlug: 'new' }}
-						className="inline-flex h-10 items-center gap-2 rounded-lg bg-brand px-4 text-sm font-bold text-white"
+						className={buttonClassName({ variant: 'primary' })}
 					>
 						<Plus size={16} /> {m.new_category()}
 					</Link>
 				}
 			/>
-			{feedback && <Feedback {...feedback} />}
 			<Card>
 				<CardHeader
 					title={m.all_categories()}
-					description={`${query.data.categories.length} categories`}
+					description={`${query.data.pages[0]?.total ?? 0} categories`}
 				/>
-				{query.data.categories.length ? (
-					<div className="grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3">
-						{query.data.categories.map((category) => (
-							<div
-								key={category.id}
-								className="overflow-hidden rounded-xl border border-neutral-200"
-							>
-								{category.imageUrl ? (
-									<img
-										src={category.imageUrl}
-										alt=""
-										className="h-28 w-full object-cover"
-									/>
-								) : (
-									<div className="grid h-28 place-items-center bg-neutral-100 text-neutral-400">
-										<Layers3 size={24} />
-									</div>
-								)}
-								<div className="flex items-center gap-3 p-4">
-									<div className="min-w-0 flex-1">
-										<p className="truncate font-bold">{category.name.en}</p>
-										{category.name.so && (
-											<p className="mt-0.5 truncate text-xs text-neutral-400">
-												{category.name.so}
+				<ListToolbar
+					pending={query.isFetching && !query.isFetchingNextPage}
+					search={search.q}
+					onSearchChange={(q) =>
+						void navigate({
+							search: (previous) => ({ ...previous, q }),
+							replace: true,
+						})
+					}
+					placeholder={m.search_categories()}
+					filters={[
+						{
+							label: m.all_images(),
+							value: search.image,
+							onChange: (image) =>
+								void navigate({
+									search: (previous) => ({
+										...previous,
+										image: image as typeof search.image,
+									}),
+									replace: true,
+								}),
+							options: [
+								{ value: 'all', label: m.all_images() },
+								{ value: 'with', label: m.with_image() },
+								{ value: 'without', label: m.without_image() },
+							],
+						},
+					]}
+					onReset={() =>
+						void navigate({ search: { q: '', image: 'all' }, replace: true })
+					}
+				/>
+				{query.data.pages.flatMap((page) => page.items).length ? (
+					<div className="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-3">
+						{query.data.pages
+							.flatMap((page) => page.items)
+							.map((category) => (
+								<div
+									key={category.id}
+									className="overflow-hidden rounded-ui border border-ui-border bg-surface"
+								>
+									{category.imageUrl ? (
+										<img
+											src={category.imageUrl}
+											alt=""
+											className="h-28 w-full object-cover"
+										/>
+									) : (
+										<div className="grid h-28 place-items-center bg-neutral-100 text-neutral-400">
+											<Layers3 size={24} />
+										</div>
+									)}
+									<div className="flex items-center gap-3 p-4">
+										<div className="min-w-0 flex-1">
+											<p className="truncate font-bold">{category.name.en}</p>
+											{category.name.so && (
+												<p className="mt-1 truncate text-xs text-muted">
+													{category.name.so}
+												</p>
+											)}
+											<p className="mt-1 font-mono text-xs font-bold text-muted">
+												{category.code}
 											</p>
-										)}
-										<p className="mt-0.5 font-mono text-[10px] font-bold text-neutral-400">
-											{category.code}
-										</p>
-										<p className="mt-1 text-xs text-neutral-400">
-											{
-												query.data.categoryAssignments.filter(
-													(row) => row.categoryId === category.id,
-												).length
-											}{' '}
-											items
-										</p>
-									</div>
-									<Link
-										to="/dashboard/categories/$categorySlug"
-										params={{ categorySlug: category.slug }}
-										className="grid size-8 place-items-center rounded-lg border"
-									>
-										<Pencil size={14} />
-									</Link>
-									<button
-										type="button"
-										onClick={() => {
-											if (
-												confirm(
-													`Delete ${category.name.en}? Items will become uncategorized.`,
+											<p className="mt-1 text-xs text-muted">
+												{category.itemCount} items
+											</p>
+										</div>
+										<Link
+											to="/dashboard/categories/$categorySlug"
+											params={{ categorySlug: category.slug }}
+											className="ui-icon-button size-8"
+										>
+											<Pencil size={14} />
+										</Link>
+										<button
+											type="button"
+											disabled={remove.isPending}
+											onClick={() => {
+												if (
+													confirm(
+														`Delete ${category.name.en}? Items will become uncategorized.`,
+													)
 												)
-											)
-												remove.mutate({ id: category.id });
-										}}
-										className="grid size-8 place-items-center rounded-lg border border-red-100 text-red-600"
-									>
-										<Trash2 size={14} />
-									</button>
+													remove.mutate({ id: category.id });
+											}}
+											className="ui-icon-button size-8 border-accent/40 text-accent disabled:opacity-50"
+										>
+											<Trash2 size={14} />
+										</button>
+									</div>
 								</div>
-							</div>
-						))}
+							))}
 					</div>
 				) : (
 					<EmptyState
-						icon={<Layers3 />}
-						title={m.no_categories()}
-						description={m.no_categories_description()}
+						icon={search.q || search.image !== 'all' ? <Search /> : <Layers3 />}
+						title={
+							search.q || search.image !== 'all'
+								? m.no_filtered_results()
+								: m.no_categories()
+						}
+						description={
+							search.q || search.image !== 'all'
+								? m.adjust_filters_hint()
+								: m.no_categories_description()
+						}
 					/>
 				)}
+				<InfiniteListFooter
+					hasNextPage={query.hasNextPage}
+					isFetchingNextPage={query.isFetchingNextPage}
+					fetchNextPage={query.fetchNextPage}
+					shown={query.data.pages.flatMap((page) => page.items).length}
+					total={query.data.pages[0]?.total ?? 0}
+				/>
 			</Card>
 		</>
 	);
@@ -171,8 +247,6 @@ export function CategoryForm({
 		defaultValues: { name: value.name, imageUrl: value.imageUrl },
 		onSubmit: async ({ value: input }) => {
 			setSubmitError(null);
-			if (!input.name.en.trim())
-				return setSubmitError(m.category_name_required());
 			try {
 				await onSubmit({
 					...input,
@@ -182,6 +256,7 @@ export function CategoryForm({
 					},
 				});
 			} catch (cause) {
+				notifyError(cause, m.unable_save_category());
 				setSubmitError(errorMessage(cause, m.unable_save_category()));
 			}
 		},
@@ -191,20 +266,27 @@ export function CategoryForm({
 			<CardHeader title={value.id ? 'Edit category' : 'New category'} />
 			<FormError message={submitError} />
 			<form
-				onSubmit={(event) => {
-					event.preventDefault();
-					form.handleSubmit();
-				}}
+				noValidate
+				onSubmit={(event) =>
+					void submitFormAndFocusFirstError(event, form.handleSubmit)
+				}
 			>
 				<div className="grid gap-5 p-5 md:grid-cols-2">
 					<div className="md:col-span-2">
 						<form.AppField
 							name="name"
+							validators={{
+								onChange: ({ value }) =>
+									value.en.trim() ? undefined : m.category_name_required(),
+							}}
 							children={(field) => (
 								<LocalizedTextField
+									id={field.name}
 									label={m.category_name()}
 									value={field.state.value}
 									onChange={field.handleChange}
+									onBlur={field.handleBlur}
+									error={fieldErrorMessage(field.state.meta.errors)}
 									maxLength={60}
 								/>
 							)}
@@ -224,11 +306,11 @@ export function CategoryForm({
 						/>
 					</div>
 				</div>
-				<div className="flex justify-end gap-2 border-t p-4">
+				<div className="flex justify-end gap-2 border-t border-ui-border p-4">
 					<button
 						type="button"
 						onClick={onCancel}
-						className="rounded-lg border px-4 text-sm font-bold"
+						className="ui-button ui-button--secondary"
 					>
 						{m.cancel()}
 					</button>

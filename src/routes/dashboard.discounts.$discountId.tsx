@@ -1,42 +1,157 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BadgePercent, Trash2 } from "lucide-react";
-import { useState } from "react";
-import { DiscountForm } from "#/components/admin/discount-form";
-import { DeleteConfirmDialog } from "#/components/admin/delete-confirm-dialog";
-import { EmptyState, PageHeader, PageLoading } from "#/components/admin/admin-ui";
-import { orpc } from "#/orpc/client";
-import { destructiveFeedback, successFeedback } from "#/lib/feedback";
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+	createFileRoute,
+	getRouteApi,
+	Link,
+	useNavigate,
+} from '@tanstack/react-router';
+import { ArrowLeft, BadgePercent, ShieldX, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+import {
+	Card,
+	CardHeader,
+	EmptyState,
+	PageHeader,
+	PageLoading,
+} from '#/components/admin/admin-ui';
+import { DeleteConfirmDialog } from '#/components/admin/delete-confirm-dialog';
+import { DiscountForm } from '#/components/admin/discount-form';
+import { notifyError, notifySuccess } from '#/lib/feedback';
+import { orpc } from '#/orpc/client';
+import { m } from '#/paraglide/messages';
 
-export const Route = createFileRoute("/dashboard/discounts/$discountId")({ component: EditDiscountPage });
+export const Route = createFileRoute('/dashboard/discounts/$discountId')({
+	component: EditDiscountPage,
+});
 
 function EditDiscountPage() {
 	const { discountId } = Route.useParams();
 	const navigate = useNavigate();
 	const queryClient = useQueryClient();
-	const query = useQuery(orpc.admin.listDiscounts.queryOptions());
+	const { branches, activeBranch, canManageAllBranches } =
+		getRouteApi('/dashboard').useLoaderData();
+	const query = useQuery(
+		orpc.admin.getDiscount.queryOptions({ input: { id: discountId } }),
+	);
 	const update = useMutation(orpc.admin.updateDiscount.mutationOptions());
 	const remove = useMutation(orpc.admin.deleteDiscount.mutationOptions());
 	const [deleting, setDeleting] = useState(false);
+	const [deleteError, setDeleteError] = useState('');
 	if (query.isPending) return <PageLoading />;
-	if (query.isError) return <EmptyState icon={<BadgePercent />} title="Unable to load discount" description={query.error.message} />;
-	const discount = query.data.find((row) => row.id === discountId);
-	if (!discount) return <EmptyState icon={<BadgePercent />} title="Discount not found" description="It may have been deleted." />;
+	if (query.isError)
+		return (
+			<EmptyState
+				icon={<BadgePercent />}
+				title="Unable to load discount"
+				description={query.error.message}
+			/>
+		);
+	const discount = query.data;
 	return (
 		<>
-			<PageHeader eyebrow="Discounts" title={discount.name} description="Edit this discount on its own page." action={<Link to="/dashboard/discounts" className="inline-flex h-10 items-center gap-2 rounded-lg border px-4 text-sm font-bold"><ArrowLeft size={16} /> Discounts</Link>} />
-			<DiscountForm key={discount.id} defaultValues={{ name: discount.name, code: discount.code, type: discount.type, value: discount.type === "fixed" ? discount.value / 100 : discount.value }} submitLabel="Save discount" onSubmit={async (value) => {
-				await update.mutateAsync({ id: discount.id, ...value });
-				await queryClient.invalidateQueries({ queryKey: orpc.admin.listDiscounts.key() });
-				successFeedback();
-			}} />
-			<div className="mt-6 rounded-xl border border-red-200 bg-red-50 p-5"><h2 className="font-bold text-red-800">Delete discount</h2><p className="mt-1 text-sm text-red-700">Permanently remove this discount code.</p><button type="button" onClick={() => setDeleting(true)} className="mt-4 inline-flex items-center gap-2 rounded-lg border border-red-300 bg-white px-4 py-2 text-sm font-bold text-red-700"><Trash2 size={15} /> Delete discount</button></div>
-			{deleting && <DeleteConfirmDialog open entityName={discount.name} title="Delete discount" description="This permanently removes the discount code." pending={remove.isPending} onCancel={() => setDeleting(false)} onConfirm={async () => {
-				await remove.mutateAsync({ id: discount.id });
-				await queryClient.invalidateQueries({ queryKey: orpc.admin.listDiscounts.key() });
-				destructiveFeedback();
-				await navigate({ to: "/dashboard/discounts" });
-			}} />}
+			<PageHeader
+				eyebrow={m.discounts()}
+				title={discount.name}
+				description={m.edit_discount_description()}
+				action={
+					<Link
+						to="/dashboard/discounts"
+						className="ui-button ui-button--secondary"
+					>
+						<ArrowLeft size={16} /> {m.discounts()}
+					</Link>
+				}
+			/>
+			{discount.canManage ? (
+				<>
+					<DiscountForm
+						key={discount.id}
+						branches={branches}
+						defaultBranchId={activeBranch?.id}
+						canManageAllBranches={canManageAllBranches}
+						defaultValues={{
+							name: discount.name,
+							code: discount.code,
+							type: discount.type,
+							value:
+								discount.type === 'fixed'
+									? discount.value / 100
+									: discount.value,
+							allBranches: discount.allBranches,
+							branchIds: discount.branchIds,
+						}}
+						submitLabel={m.save_discount()}
+						onSubmit={async (value) => {
+							await update.mutateAsync({ id: discount.id, ...value });
+							await queryClient.invalidateQueries({
+								queryKey: orpc.admin.listDiscounts.key(),
+							});
+							await queryClient.invalidateQueries({
+								queryKey: orpc.admin.getDiscount.key(),
+							});
+							notifySuccess(m.discount_saved());
+						}}
+					/>
+					<Card className="mt-6 border-primary/30">
+						<CardHeader
+							title={m.delete_discount()}
+							description={m.delete_discount_description()}
+							action={
+								<button
+									type="button"
+									onClick={() => setDeleting(true)}
+									className="ui-button ui-button--danger"
+								>
+									<Trash2 size={15} /> {m.delete_discount()}
+								</button>
+							}
+						/>
+					</Card>
+				</>
+			) : (
+				<Card>
+					<EmptyState
+						icon={<ShieldX />}
+						title={m.discount_read_only()}
+						description={m.discount_read_only_description()}
+					/>
+				</Card>
+			)}
+			{deleting && (
+				<DeleteConfirmDialog
+					open
+					entityName={discount.name}
+					title={m.delete_discount()}
+					description={m.delete_discount_description()}
+					pending={remove.isPending}
+					error={deleteError}
+					onCancel={() => {
+						setDeleting(false);
+						setDeleteError('');
+					}}
+					onConfirm={async () => {
+						setDeleteError('');
+						try {
+							await remove.mutateAsync({ id: discount.id });
+							await queryClient.invalidateQueries({
+								queryKey: orpc.admin.listDiscounts.key(),
+							});
+							await queryClient.invalidateQueries({
+								queryKey: orpc.admin.getDiscount.key(),
+							});
+							notifySuccess(m.discount_deleted());
+							await navigate({ to: '/dashboard/discounts' });
+						} catch (cause) {
+							const message =
+								cause instanceof Error
+									? cause.message
+									: m.unable_delete_discount();
+							setDeleteError(message);
+							notifyError(cause, m.unable_delete_discount());
+						}
+					}}
+				/>
+			)}
 		</>
 	);
 }

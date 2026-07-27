@@ -1,27 +1,66 @@
-import { defineConfig } from 'vite'
-import { devtools } from '@tanstack/devtools-vite'
-import { paraglideVitePlugin } from '@inlang/paraglide-js'
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { cloudflare } from '@cloudflare/vite-plugin';
+import { paraglideVitePlugin } from '@inlang/paraglide-js';
+import tailwindcss from '@tailwindcss/vite';
+import { devtools } from '@tanstack/devtools-vite';
+import { tanstackStart } from '@tanstack/react-start/plugin/vite';
+import viteReact from '@vitejs/plugin-react';
+import { defineConfig } from 'vite';
 
-import { tanstackStart } from '@tanstack/react-start/plugin/vite'
+const packageJson = JSON.parse(
+	readFileSync(new URL('./package.json', import.meta.url), 'utf8'),
+) as { version: string };
 
-import viteReact from '@vitejs/plugin-react'
-import tailwindcss from '@tailwindcss/vite'
-import { cloudflare } from '@cloudflare/vite-plugin'
+function gitShortHash() {
+	const ciHash =
+		process.env.GIT_COMMIT_SHA ??
+		process.env.CF_PAGES_COMMIT_SHA ??
+		process.env.COMMIT_SHA;
+	if (ciHash) return ciHash.slice(0, 7);
+	try {
+		return execFileSync('git', ['rev-parse', '--short=7', 'HEAD'], {
+			encoding: 'utf8',
+		}).trim();
+	} catch (cause) {
+		// Restricted build runners can report EPERM after Git has returned
+		// stdout. Preserve that valid value instead of losing release identity.
+		const stdout = (cause as { stdout?: string | Uint8Array }).stdout;
+		if (stdout) {
+			const value =
+				typeof stdout === 'string' ? stdout : new TextDecoder().decode(stdout);
+			if (value.trim()) return value.trim().slice(0, 7);
+		}
+		return 'unknown';
+	}
+}
 
-const config = defineConfig({
-  resolve: { tsconfigPaths: true },
-  plugins: [
-    devtools(),
-    paraglideVitePlugin({
-      project: './project.inlang',
-      outdir: './src/paraglide',
-      strategy: ['cookie', 'baseLocale'],
-    }),
-    cloudflare({ viteEnvironment: { name: 'ssr' } }),
-    tailwindcss(),
-    tanstackStart(),
-    viteReact(),
-  ],
-})
+const config = defineConfig(({ mode }) => {
+	const environment =
+		process.env.APP_ENV ??
+		process.env.ENVIRONMENT ??
+		(mode === 'production' ? 'prod' : 'dev');
 
-export default config
+	return {
+		define: {
+			__APP_VERSION__: JSON.stringify(packageJson.version),
+			__GIT_SHORT_HASH__: JSON.stringify(gitShortHash()),
+			__BUILD_ENVIRONMENT__: JSON.stringify(environment),
+		},
+		resolve: { tsconfigPaths: true },
+		plugins: [
+			devtools({ removeDevtoolsOnBuild: true }),
+			paraglideVitePlugin({
+				project: './project.inlang',
+				outdir: './src/paraglide',
+				strategy: ['cookie', 'baseLocale'],
+			}),
+			cloudflare({ viteEnvironment: { name: 'ssr' } }),
+			tailwindcss(),
+			tanstackStart(),
+			viteReact(),
+		],
+	};
+});
+
+export default config;

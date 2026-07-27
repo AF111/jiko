@@ -31,16 +31,25 @@ Generate `BETTER_AUTH_SECRET` with:
 pnpm dlx @better-auth/cli secret
 ```
 
-Add a Resend API key and a sender on a verified domain for login email delivery.
-When those two values are absent in development, the login code is printed to
-the server console for local testing. It is never logged in production.
+Staff login codes are delivered through the Cloudflare Email Service
+`AUTH_EMAIL` Worker binding. Onboard `jiko.so` in Email Service and authorize
+the checked-in `login@jiko.so` sender before deployment. Local Wrangler
+development simulates the binding and records the generated message instead of
+sending real email unless a remote binding is explicitly enabled. Sending to
+arbitrary login recipients requires Cloudflare Email Sending on a Workers Paid
+plan; an Email Routing-only binding can send only to verified destinations.
 
 ## Database changes
 
 ```bash
 pnpm db:gen
-pnpm db:mig:local
+pnpm db:check
+pnpm db:mig
 ```
+
+`db:mig` applies pending migrations to Wrangler's local D1 database. Use
+`db:mig:remote` only when you intentionally want to migrate the deployed D1
+database.
 
 The migrations in `drizzle/` create one restaurant identity with logo-free
 branches, plus categories, items, variants, item assignments, discounts, and customers.
@@ -61,13 +70,13 @@ Restaurant, branch, item, and category slugs are generated with
 `@sindresorhus/slugify`. Public menu branch selection is represented as
 `/r/<restaurant-slug>/menu?branch=<branch-slug>`.
 
-`db:mig` targets the standalone SQLite/D1 HTTP connection configured for
-Drizzle Kit. The development server uses Wrangler's local D1 store, so use
-`db:mig:local` when developing and `db:mig:remote` for the deployed D1 database.
+Wrangler is the only migration runner for D1 in this project. Do not use
+`drizzle-kit migrate` or `drizzle-kit push` against Wrangler's internal SQLite
+file because those commands use a different migration ledger.
 
 ## Item and brand images
 
-Images are uploaded to the `MENU_IMAGES` Cloudflare R2 binding. Create the
+Images are uploaded to the `JIKO_PUBLIC_BUCKET` Cloudflare R2 binding. Create the
 bucket before deployment:
 
 ```bash
@@ -79,6 +88,15 @@ By default images are served through the app's `/api/images/*` edge route. Set
 public delivery. Uploads require a valid restaurant-owner session and accept
 JPG, PNG, WebP, or AVIF files up to 5 MB.
 
+## Staging
+
+The isolated Cloudflare staging environment is configured for
+`https://stagingng.jiko.so`. It uses its own Worker, D1 database, R2 bucket, and
+secrets. Complete the one-time resource and domain setup before running a
+staging deployment:
+
+- [Staging deployment runbook](docs/staging.md)
+
 ## Production
 
 Store secrets in Cloudflare rather than committing a production environment
@@ -86,12 +104,13 @@ file:
 
 ```bash
 pnpm exec wrangler secret put BETTER_AUTH_SECRET
-pnpm exec wrangler secret put RESEND_API_KEY
-pnpm exec wrangler secret put AUTH_EMAIL_FROM
+pnpm exec wrangler secret put CUSTOMER_AUTH_SECRET
 pnpm deploy
 ```
 
-The D1 binding is named `DB` in `wrangler.jsonc`.
+The D1 binding is named `DB` and the outbound login-email binding is named
+`AUTH_EMAIL` in `wrangler.jsonc`. The configured sender address is not a secret;
+Cloudflare restricts the binding to that sender.
 
 ## Validation
 

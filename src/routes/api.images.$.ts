@@ -1,19 +1,29 @@
-import { env } from 'cloudflare:workers'
-import { createFileRoute } from '@tanstack/react-router'
+import { env } from 'cloudflare:workers';
+import { createFileRoute } from '@tanstack/react-router';
 
 async function image({ params }: { params: { _splat?: string } }) {
-  const key = params._splat
-  if (!key || key.includes('..')) return new Response('Not found', { status: 404 })
-  const runtime = env as unknown as { MENU_IMAGES: R2Bucket }
-  const object = await runtime.MENU_IMAGES.get(key)
-  if (!object) return new Response('Not found', { status: 404 })
-  const headers = new Headers()
-  object.writeHttpMetadata(headers)
-  headers.set('etag', object.httpEtag)
-  headers.set('cache-control', 'public, max-age=31536000, immutable')
-  return new Response(object.body, { headers })
+	const key = params._splat;
+	if (!key || key.includes('..'))
+		return new Response('Not found', { status: 404 });
+	const runtime = env as unknown as { JIKO_PUBLIC_BUCKET?: R2Bucket };
+	if (!runtime.JIKO_PUBLIC_BUCKET)
+		return new Response('Image storage is not configured', { status: 503 });
+	let object: R2ObjectBody | null;
+	try {
+		object = await runtime.JIKO_PUBLIC_BUCKET.get(key);
+	} catch (cause) {
+		console.error('R2 image read failed', { key, cause });
+		return new Response('Unable to load image', { status: 502 });
+	}
+	if (!object) return new Response('Not found', { status: 404 });
+	const headers = new Headers();
+	object.writeHttpMetadata(headers);
+	headers.set('etag', object.httpEtag);
+	headers.set('cache-control', 'public, max-age=31536000, immutable');
+	headers.set('x-content-type-options', 'nosniff');
+	return new Response(object.body, { headers });
 }
 
 export const Route = createFileRoute('/api/images/$')({
-  server: { handlers: { GET: image } },
-})
+	server: { handlers: { GET: image } },
+});

@@ -1,12 +1,15 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft } from "lucide-react";
-import { CustomerForm } from "#/components/admin/customer-form";
-import { PageHeader } from "#/components/admin/admin-ui";
-import { orpc } from "#/orpc/client";
-import { successFeedback } from "#/lib/feedback";
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
+import { ArrowLeft } from 'lucide-react';
+import { PageHeader } from '#/components/admin/admin-ui';
+import { CustomerForm } from '#/components/admin/customer-form';
+import { notifyError, notifySuccess } from '#/lib/feedback';
+import { orpc } from '#/orpc/client';
+import { m } from '#/paraglide/messages';
 
-export const Route = createFileRoute("/dashboard/customers/new")({ component: NewCustomerPage });
+export const Route = createFileRoute('/dashboard/customers/new')({
+	component: NewCustomerPage,
+});
 
 function NewCustomerPage() {
 	const navigate = useNavigate();
@@ -14,13 +17,38 @@ function NewCustomerPage() {
 	const create = useMutation(orpc.admin.createCustomer.mutationOptions());
 	return (
 		<>
-			<PageHeader eyebrow="Customers" title="New customer" description="Add contact details and useful notes." action={<Link to="/dashboard/customers" className="inline-flex h-10 items-center gap-2 rounded-lg border px-4 text-sm font-bold"><ArrowLeft size={16} /> Customers</Link>} />
-			<CustomerForm submitLabel="Add customer" onSubmit={async (value) => {
-				const customer = await create.mutateAsync(value);
-				await queryClient.invalidateQueries({ queryKey: orpc.admin.listCustomers.key() });
-				successFeedback();
-				await navigate({ to: "/dashboard/customers/$customerId", params: { customerId: customer.id } });
-			}} />
+			<PageHeader
+				eyebrow={m.customers()}
+				title={m.new_customer()}
+				description={m.new_customer_description()}
+				action={
+					<Link
+						to="/dashboard/customers"
+						className="ui-button ui-button--secondary"
+					>
+						<ArrowLeft size={16} /> {m.customers()}
+					</Link>
+				}
+			/>
+			<CustomerForm
+				submitLabel={m.add_customer()}
+				onSubmit={async (value) => {
+					try {
+						const customer = await create.mutateAsync(value);
+						await queryClient.invalidateQueries({
+							queryKey: orpc.admin.listCustomers.key(),
+						});
+						notifySuccess(m.customer_created());
+						await navigate({
+							to: '/dashboard/customers/$customerId',
+							params: { customerId: customer.id },
+						});
+					} catch (cause) {
+						notifyError(cause, m.unable_save_customer());
+						throw cause;
+					}
+				}}
+			/>
 		</>
 	);
 }

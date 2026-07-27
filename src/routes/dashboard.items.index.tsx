@@ -1,5 +1,5 @@
-import { createFileRoute, Link } from '@tanstack/react-router';
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery } from '@tanstack/react-query';
+import { createFileRoute, getRouteApi, Link } from '@tanstack/react-router';
 import {
 	Boxes,
 	Check,
@@ -11,49 +11,92 @@ import {
 	X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { useAppForm } from '#/components/admin/app-form';
+import { z } from 'zod';
 import {
+	Button,
 	Card,
 	CardHeader,
 	EmptyState,
+	FormError,
+	InfiniteListFooter,
+	ListToolbar,
 	PageHeader,
 	PageLoading,
+	StatusBadge,
+	buttonClassName,
+	useDebouncedValue,
 } from '#/components/admin/admin-ui';
+import {
+	fieldErrorMessage,
+	submitFormAndFocusFirstError,
+	useAppForm,
+} from '#/components/admin/app-form';
+import { DeleteConfirmDialog } from '#/components/admin/delete-confirm-dialog';
 import { ImageUpload } from '#/components/admin/image-upload';
 import { LocalizedTextField } from '#/components/admin/localized-text-field';
-import { client as orpcClient, orpc } from '#/orpc/client';
-import { m } from '#/paraglide/messages';
-import { DeleteConfirmDialog } from '#/components/admin/delete-confirm-dialog';
-import { destructiveFeedback, successFeedback } from '#/lib/feedback';
 import type { VariantDisplayType } from '#/lib/business-rules';
+import { destructiveFeedback, successFeedback } from '#/lib/feedback';
 import type { LocalizedText } from '#/lib/localized-text';
+import { orpc, type client as orpcClient } from '#/orpc/client';
+import { m } from '#/paraglide/messages';
 
 export const Route = createFileRoute('/dashboard/items/')({
+	validateSearch: z.object({
+		q: z.string().optional().catch(''),
+		status: z
+			.enum(['all', 'visible', 'hidden', 'out_of_stock'])
+			.optional()
+			.catch('all'),
+		inventory: z.enum(['all', 'tracked', 'untracked']).optional().catch('all'),
+	}),
 	component: ItemsPage,
 });
 
 function ItemsPage() {
-	const query = useQuery(orpc.admin.inventory.queryOptions());
+	const dashboard = getRouteApi('/dashboard').useLoaderData();
+	const routeSearch = Route.useSearch();
+	const search = {
+		q: routeSearch.q ?? '',
+		status: routeSearch.status ?? 'all',
+		inventory: routeSearch.inventory ?? 'all',
+	};
+	const navigate = Route.useNavigate();
+	const debouncedSearch = useDebouncedValue(search.q);
+	const query = useInfiniteQuery(
+		orpc.admin.listItems.infiniteOptions({
+			input: (cursor: string | null) => ({
+				cursor: cursor ?? undefined,
+				limit: 20,
+				search: debouncedSearch,
+				branchId: dashboard.activeBranch?.id,
+				status: search.status,
+				inventory: search.inventory,
+			}),
+			initialPageParam: null,
+			getNextPageParam: (page) => page.nextCursor ?? undefined,
+			placeholderData: (previous) => previous,
+		}),
+	);
 	if (query.isPending) return <PageLoading />;
 	if (query.isError)
 		return (
 			<EmptyState
 				icon={<Boxes />}
-				title="Unable to load items"
+				title={m.unable_load_items()}
 				description={query.error.message}
 			/>
 		);
 	return (
 		<>
 			<PageHeader
-				eyebrow="Catalog"
-				title="Items"
+				eyebrow={m.catalog()}
+				title={m.items()}
 				description="Manage an item and its variants together. Prices are stored as integer cents and displayed in USD."
 				action={
 					<Link
 						to="/dashboard/items/$itemSlug"
 						params={{ itemSlug: 'new' }}
-						className="inline-flex h-10 items-center gap-2 rounded-lg bg-brand px-4 text-sm font-bold text-white"
+						className={buttonClassName({ variant: 'primary' })}
 					>
 						<Plus size={16} /> New item
 					</Link>
@@ -61,19 +104,71 @@ function ItemsPage() {
 			/>
 			<Card>
 				<CardHeader
-					title="Items"
-					description={`${query.data.items.length} items`}
+					title={m.items()}
+					description={`${query.data.pages[0]?.total ?? 0} items`}
 				/>
-				{query.data.items.length ? (
+				<ListToolbar
+					pending={query.isFetching && !query.isFetchingNextPage}
+					search={search.q}
+					onSearchChange={(q) =>
+						void navigate({
+							search: (previous) => ({ ...previous, q }),
+							replace: true,
+						})
+					}
+					placeholder={m.search_items()}
+					filters={[
+						{
+							label: m.all_statuses(),
+							value: search.status,
+							onChange: (status) =>
+								void navigate({
+									search: (previous) => ({
+										...previous,
+										status: status as typeof search.status,
+									}),
+									replace: true,
+								}),
+							options: [
+								{ value: 'all', label: m.all_statuses() },
+								{ value: 'visible', label: m.visible() },
+								{ value: 'hidden', label: m.hidden() },
+								{ value: 'out_of_stock', label: m.out_of_stock() },
+							],
+						},
+						{
+							label: m.all_inventory(),
+							value: search.inventory,
+							onChange: (inventory) =>
+								void navigate({
+									search: (previous) => ({
+										...previous,
+										inventory: inventory as typeof search.inventory,
+									}),
+									replace: true,
+								}),
+							options: [
+								{ value: 'all', label: m.all_inventory() },
+								{ value: 'tracked', label: m.stock_tracked() },
+								{ value: 'untracked', label: m.stock_not_tracked() },
+							],
+						},
+					]}
+					onReset={() =>
+						void navigate({
+							search: { q: '', status: 'all', inventory: 'all' },
+							replace: true,
+						})
+					}
+				/>
+				{query.data.pages.flatMap((page) => page.items).length ? (
 					<div className="divide-y divide-neutral-100">
-						{query.data.items.map((item) => {
-							const assignments = query.data.assignments.filter(
-								(row) => row.itemId === item.id,
-							);
-							return (
+						{query.data.pages
+							.flatMap((page) => page.items)
+							.map((item) => (
 								<div
 									key={item.id}
-									className="flex items-center gap-4 px-5 py-4"
+									className="flex items-center gap-4 px-4 py-4"
 								>
 									{item.imageUrl ? (
 										<img
@@ -94,37 +189,61 @@ function ItemsPage() {
 											</p>
 										)}
 										<p className="mt-1 text-xs text-neutral-400">
-											{assignments.length} branch
-											{assignments.length === 1 ? '' : 'es'} ·{' '}
+											{item.branchCount} branch
+											{item.branchCount === 1 ? '' : 'es'} ·{' '}
 											{item.trackInventory
 												? `${item.stock} stock`
 												: 'Stock not tracked'}
 										</p>
 									</div>
 									<div className="hidden gap-1 sm:flex">
-										{item.onlineOrderingEnabled && <Tag label="Ordering" />}
-										{!item.isVisible && <Tag label="Hidden" />}
-										{item.isOutOfStock && <Tag label="Out of stock" />}
+										{item.onlineOrderingEnabled && (
+											<Tag label={m.online_ordering()} />
+										)}
+										{!item.isVisible && <Tag label={m.hidden()} />}
+										{item.isOutOfStock && <Tag label={m.out_of_stock()} />}
 									</div>
 									<Link
 										to="/dashboard/items/$itemSlug"
 										params={{ itemSlug: item.slug }}
-										className="grid size-9 place-items-center rounded-lg border border-neutral-200 hover:border-brand"
+										className="ui-icon-button"
 										aria-label={`Edit ${item.name.en}`}
 									>
 										<Pencil size={15} />
 									</Link>
 								</div>
-							);
-						})}
+							))}
 					</div>
 				) : (
 					<EmptyState
-						icon={<Boxes />}
-						title="No items yet"
-						description="Create your first item."
+						icon={
+							search.q ||
+							search.status !== 'all' ||
+							search.inventory !== 'all' ? (
+								<Search />
+							) : (
+								<Boxes />
+							)
+						}
+						title={
+							search.q || search.status !== 'all' || search.inventory !== 'all'
+								? m.no_filtered_results()
+								: 'No items yet'
+						}
+						description={
+							search.q || search.status !== 'all' || search.inventory !== 'all'
+								? m.adjust_filters_hint()
+								: 'Create your first item.'
+						}
 					/>
 				)}
+				<InfiniteListFooter
+					hasNextPage={query.hasNextPage}
+					isFetchingNextPage={query.isFetchingNextPage}
+					fetchNextPage={query.fetchNextPage}
+					shown={query.data.pages.flatMap((page) => page.items).length}
+					total={query.data.pages[0]?.total ?? 0}
+				/>
 			</Card>
 		</>
 	);
@@ -143,6 +262,7 @@ export type ItemInput = {
 	stock: number;
 	trackInventory: boolean;
 	onlineOrderingEnabled: boolean;
+	adjustablePrice: boolean;
 	isVisible: boolean;
 	isOutOfStock: boolean;
 	branchIds: string[];
@@ -195,63 +315,76 @@ export function ItemForm({
 	}) => Promise<unknown>;
 	onDeleteVariantGroup: (value: { id: string }) => Promise<unknown>;
 }) {
-	const assigned = item
-		? data.assignments
-				.filter((row) => row.itemId === item.id)
-				.map((row) => row.restaurantId)
-		: [data.primaryBranch.id];
+	// Variant and option-group saves refresh the inventory query. Keep the item
+	// draft stable across those refreshes so they can never replace base pricing
+	// (or any other unsaved item field) with newly fetched defaults.
+	const [initialValues] = useState<ItemInput>(() => ({
+		categoryIds: item
+			? data.categoryAssignments
+					.filter((row) => row.itemId === item.id)
+					.map((row) => row.categoryId)
+			: [],
+		name: item?.name ?? { en: '' },
+		description: item?.description ?? { en: '' },
+		costPrice: (item?.costPrice ?? 0) / 100,
+		salePrice: (item?.salePrice ?? 0) / 100,
+		imageUrl: item?.imageUrl ?? '',
+		stock: item?.stock ?? 0,
+		trackInventory: item?.trackInventory ?? false,
+		onlineOrderingEnabled: item?.onlineOrderingEnabled ?? false,
+		adjustablePrice: item?.adjustablePrice ?? false,
+		isVisible: item?.isVisible ?? true,
+		isOutOfStock: item?.isOutOfStock ?? false,
+		branchIds: item
+			? data.assignments
+					.filter((row) => row.itemId === item.id)
+					.map((row) => row.restaurantId)
+			: [data.activeBranch.id],
+	}));
 	const form = useAppForm({
-		defaultValues: {
-			categoryIds: item
-				? data.categoryAssignments
-						.filter((row) => row.itemId === item.id)
-						.map((row) => row.categoryId)
-				: [],
-			name: item?.name ?? { en: '' },
-			description: item?.description ?? { en: '' },
-			costPrice: (item?.costPrice ?? 0) / 100,
-			salePrice: (item?.salePrice ?? 0) / 100,
-			imageUrl: item?.imageUrl ?? '',
-			stock: item?.stock ?? 0,
-			trackInventory: item?.trackInventory ?? false,
-			onlineOrderingEnabled: item?.onlineOrderingEnabled ?? false,
-			isVisible: item?.isVisible ?? true,
-			isOutOfStock: item?.isOutOfStock ?? false,
-			branchIds: assigned,
-		},
+		defaultValues: initialValues,
 		onSubmit: async ({ value }) => onSubmit(value),
 	});
 	const itemVariants = item
 		? data.variants.filter((variant) => variant.itemId === item.id)
 		: [];
 	return (
-		<Card className="mb-6 border-brand/20">
+		<Card className="mb-6">
 			<CardHeader
-				title={item ? `Edit ${item.name.en}` : 'Create item'}
+				title={
+					item ? m.edit_item_title({ name: item.name.en }) : m.create_item()
+				}
 				description={
 					item
-						? 'Details, availability, branches, and variants are managed here.'
-						: 'Save the item first, then add variants from the same editor.'
+						? m.edit_item_form_description()
+						: m.create_item_form_description()
 				}
 			/>
 			<form
-				onSubmit={(event) => {
-					event.preventDefault();
-					form.handleSubmit();
-				}}
+				noValidate
+				onSubmit={(event) =>
+					void submitFormAndFocusFirstError(event, form.handleSubmit)
+				}
 			>
-				<div className="grid gap-6 p-5 lg:grid-cols-[1fr_1fr]">
+				<div className="grid gap-6 p-4 lg:grid-cols-2">
 					<section className="space-y-4">
 						<h3 className="text-xs font-bold uppercase tracking-wider text-neutral-400">
-							Basic details
+							{m.basic_details()}
 						</h3>
 						<form.AppField
 							name="name"
+							validators={{
+								onChange: ({ value }) =>
+									value.en.trim() ? undefined : m.english_required(),
+							}}
 							children={(field) => (
 								<LocalizedTextField
+									id={field.name}
 									label={m.item_name()}
 									value={field.state.value}
 									onChange={field.handleChange}
+									onBlur={field.handleBlur}
+									error={fieldErrorMessage(field.state.meta.errors)}
 									maxLength={100}
 								/>
 							)}
@@ -271,12 +404,24 @@ export function ItemForm({
 						</div>
 						<form.AppField
 							name="costPrice"
+							validators={{
+								onChange: ({ value }) =>
+									Number.isFinite(value) && value >= 0
+										? undefined
+										: m.cost_price_non_negative(),
+							}}
 							children={(field) => (
 								<field.TextField label={m.base_cost_price()} type="number" />
 							)}
 						/>
 						<form.AppField
 							name="salePrice"
+							validators={{
+								onChange: ({ value }) =>
+									Number.isFinite(value) && value >= 0
+										? undefined
+										: m.sale_price_non_negative(),
+							}}
 							children={(field) => (
 								<field.TextField label={m.base_sale_price()} type="number" />
 							)}
@@ -285,9 +430,12 @@ export function ItemForm({
 							name="description"
 							children={(field) => (
 								<LocalizedTextField
+									id={field.name}
 									label={m.description()}
 									value={field.state.value}
 									onChange={field.handleChange}
+									onBlur={field.handleBlur}
+									error={fieldErrorMessage(field.state.meta.errors)}
 									multiline
 									maxLength={400}
 									englishRequired={false}
@@ -301,21 +449,21 @@ export function ItemForm({
 									value={field.state.value}
 									onChange={field.handleChange}
 									scope="items"
-									label="Item image"
+									label={m.item_image()}
 								/>
 							)}
 						/>
 					</section>
 					<section className="space-y-4">
 						<h3 className="text-xs font-bold uppercase tracking-wider text-neutral-400">
-							Availability
+							{m.availability()}
 						</h3>
 						<form.AppField
 							name="trackInventory"
 							children={(field) => (
 								<field.CheckboxField
-									label="Track stock"
-									hint="Optional. Leave off when quantities do not matter."
+									label={m.track_stock()}
+									hint={m.track_stock_item_hint()}
 								/>
 							)}
 						/>
@@ -324,9 +472,15 @@ export function ItemForm({
 								trackInventory ? (
 									<form.AppField
 										name="stock"
+										validators={{
+											onChange: ({ value }) =>
+												Number.isFinite(value) && value >= 0
+													? undefined
+													: m.stock_non_negative(),
+										}}
 										children={(field) => (
 											<field.TextField
-												label="Base stock quantity"
+												label={m.base_stock_quantity()}
 												type="number"
 											/>
 										)}
@@ -338,8 +492,17 @@ export function ItemForm({
 							name="onlineOrderingEnabled"
 							children={(field) => (
 								<field.CheckboxField
-									label="Online ordering"
-									hint="Allow customers to order this item."
+									label={m.online_ordering()}
+									hint={m.online_ordering_item_hint()}
+								/>
+							)}
+						/>
+						<form.AppField
+							name="adjustablePrice"
+							children={(field) => (
+								<field.CheckboxField
+									label={m.adjustable_pos_price()}
+									hint={m.adjustable_pos_price_hint()}
 								/>
 							)}
 						/>
@@ -347,8 +510,8 @@ export function ItemForm({
 							name="isVisible"
 							children={(field) => (
 								<field.CheckboxField
-									label="Visible"
-									hint="Show this item on public pages."
+									label={m.visible()}
+									hint={m.visible_item_hint()}
 								/>
 							)}
 						/>
@@ -359,8 +522,8 @@ export function ItemForm({
 										name="isOutOfStock"
 										children={(field) => (
 											<field.CheckboxField
-												label="Out of stock"
-												hint="Keep visible but prevent ordering."
+												label={m.out_of_stock()}
+												hint={m.out_of_stock_item_hint()}
 											/>
 										)}
 									/>
@@ -369,38 +532,55 @@ export function ItemForm({
 						</form.Subscribe>
 						{data.branches.length > 1 && (
 							<div>
-								<p className="mb-2 text-sm font-semibold">Branches</p>
+								<p className="mb-2 text-sm font-semibold">{m.branches()}</p>
 								<form.AppField
 									name="branchIds"
+									validators={{
+										onChange: ({ value }) =>
+											value.length
+												? undefined
+												: m.select_at_least_one_location(),
+									}}
 									children={(field) => (
-										<div className="grid gap-2">
-											{data.branches.map((branch) => (
-												<label
-													key={branch.id}
-													className="flex items-center gap-2 rounded-lg border border-neutral-200 p-3 text-sm font-semibold"
-												>
-													<input
-														type="checkbox"
-														checked={field.state.value.includes(branch.id)}
-														onChange={(event) =>
-															field.handleChange(
-																event.target.checked
-																	? [...field.state.value, branch.id]
-																	: field.state.value.filter(
-																			(id) => id !== branch.id,
-																		),
-															)
-														}
-														className="accent-orange-500"
-													/>
-													{branch.name}
-													{branch.isPrimary && (
-														<span className="ml-auto text-xs text-brand">
-															Primary
-														</span>
-													)}
-												</label>
-											))}
+										<div>
+											<div className="grid gap-2">
+												{data.branches.map((branch) => (
+													<label
+														key={branch.id}
+														className="flex items-center gap-2 rounded-ui border border-ui-border p-3 text-sm font-semibold"
+													>
+														<input
+															type="checkbox"
+															checked={field.state.value.includes(branch.id)}
+															onChange={(event) =>
+																field.handleChange(
+																	event.target.checked
+																		? [...field.state.value, branch.id]
+																		: field.state.value.filter(
+																				(id) => id !== branch.id,
+																			),
+																)
+															}
+															aria-invalid={field.state.meta.errors.length > 0}
+															aria-describedby={`${field.name}-feedback`}
+															className="size-4 accent-brand"
+														/>
+														{branch.name}
+														{branch.isPrimary && (
+															<span className="ml-auto text-xs text-brand">
+																{m.primary_branch()}
+															</span>
+														)}
+													</label>
+												))}
+											</div>
+											<p
+												id={`${field.name}-feedback`}
+												className="ui-field-feedback"
+												data-error={field.state.meta.errors.length > 0}
+											>
+												{fieldErrorMessage(field.state.meta.errors) || '\u00A0'}
+											</p>
 										</div>
 									)}
 								/>
@@ -408,17 +588,13 @@ export function ItemForm({
 						)}
 					</section>
 				</div>
-				<div className="flex justify-end gap-2 border-t border-neutral-100 bg-neutral-50/50 p-4">
-					<button
-						type="button"
-						onClick={onCancel}
-						className="rounded-lg border border-neutral-200 px-4 text-sm font-bold"
-					>
-						Close
-					</button>
+				<div className="flex justify-end gap-2 border-t border-ui-border bg-surface-muted p-4">
+					<Button type="button" onClick={onCancel}>
+						{m.close()}
+					</Button>
 					<form.AppForm>
 						<form.SubmitButton>
-							{item ? 'Save item' : 'Create item'}
+							{item ? m.save_item() : m.create_item()}
 						</form.SubmitButton>
 					</form.AppForm>
 				</div>
@@ -500,7 +676,7 @@ function VariantsEditor({
 		name: string;
 	} | null>(null);
 	return (
-		<div className="border-t border-neutral-200 p-5">
+		<div className="border-t border-ui-border p-4">
 			<div className="mb-4 flex items-center justify-between">
 				<div>
 					<h3 className="font-bold">{m.option_groups()}</h3>
@@ -508,7 +684,7 @@ function VariantsEditor({
 						{m.option_groups_hint()}
 					</p>
 				</div>
-				<button
+				<Button
 					type="button"
 					onClick={async () => {
 						await onCreateGroup({
@@ -518,10 +694,10 @@ function VariantsEditor({
 						});
 						successFeedback();
 					}}
-					className="inline-flex h-9 items-center gap-2 rounded-lg border border-neutral-200 px-3 text-xs font-bold"
+					size="small"
 				>
 					<Plus size={14} /> {m.add_option_group()}
-				</button>
+				</Button>
 			</div>
 			<div className="space-y-4">
 				{groups.map((group) => {
@@ -535,26 +711,27 @@ function VariantsEditor({
 					return (
 						<div
 							key={group.id}
-							className="overflow-hidden rounded-2xl border border-neutral-200 bg-white"
+							className="overflow-hidden rounded-ui border border-ui-border bg-surface"
 						>
-							<div className="border-b bg-neutral-50/70 p-4">
+							<div className="border-b border-ui-border bg-surface-muted p-4">
 								<InlineVariantGroupFields
 									group={group}
 									onSave={onUpdateGroup}
 								/>
-								<div className="mt-3 flex items-center justify-between border-t border-neutral-200/70 pt-3">
-									<p className="text-xs font-semibold text-neutral-400">
+								<div className="mt-4 flex items-center justify-between border-t border-ui-border pt-4">
+									<p className="text-xs font-semibold text-muted">
 										{groupVariants.length} {m.options().toLowerCase()}
 									</p>
 									<div className="flex gap-2">
-										<button
+										<Button
 											type="button"
 											onClick={() => setSelected({ groupId: group.id })}
-											className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-2 text-xs font-bold text-white"
+											variant="primary"
+											size="small"
 										>
 											<Plus size={13} /> {m.add_option()}
-										</button>
-										<button
+										</Button>
+										<Button
 											type="button"
 											onClick={() =>
 												setDeleting({
@@ -563,10 +740,12 @@ function VariantsEditor({
 													name: group.name.en || m.options(),
 												})
 											}
-											className="rounded-lg border border-red-200 bg-white px-3 py-2 text-xs font-bold text-red-600"
+											variant="ghost"
+											size="small"
+											className="text-accent"
 										>
 											{m.delete()}
-										</button>
+										</Button>
 									</div>
 								</div>
 							</div>
@@ -587,23 +766,23 @@ function VariantsEditor({
 									}}
 								/>
 							)}
-							<div className="divide-y divide-neutral-100">
+							<div className="divide-y divide-ui-border">
 								{groupVariants.map((row) => (
 									<div
 										key={row.id}
 										className="flex w-full items-center gap-3 px-4 py-3"
 									>
-										<PackageOpen size={16} className="text-neutral-400" />
+										<PackageOpen size={16} className="text-muted" />
 										<div className="min-w-0 flex-1">
 											<p className="truncate text-sm font-bold">
 												{row.name.en}
 											</p>
 											{row.name.so && (
-												<p className="truncate text-xs text-neutral-400">
+												<p className="truncate text-xs text-muted">
 													{row.name.so}
 												</p>
 											)}
-											<p className="mt-0.5 text-xs text-neutral-400">
+											<p className="mt-1 text-xs text-muted">
 												{row.salePrice === null
 													? m.use_item_price()
 													: row.isAddonPrice
@@ -612,20 +791,18 @@ function VariantsEditor({
 											</p>
 										</div>
 										{!row.isAvailable && (
-											<span className="rounded-full bg-neutral-100 px-2 py-1 text-[10px] font-bold text-neutral-500">
-												{m.unavailable()}
-											</span>
+											<StatusBadge>{m.unavailable()}</StatusBadge>
 										)}
-										<button
+										<Button
 											type="button"
 											onClick={() =>
 												setSelected({ groupId: group.id, variantId: row.id })
 											}
-											className="rounded-lg border px-3 py-2 text-xs font-bold"
+											size="small"
 										>
 											{m.edit()}
-										</button>
-										<button
+										</Button>
+										<Button
 											type="button"
 											onClick={() =>
 												setDeleting({
@@ -634,15 +811,17 @@ function VariantsEditor({
 													name: row.name.en,
 												})
 											}
-											className="rounded-lg border border-red-200 px-3 py-2 text-xs font-bold text-red-600"
+											variant="ghost"
+											size="small"
+											className="text-accent"
 										>
 											{m.delete()}
-										</button>
+										</Button>
 									</div>
 								))}
 							</div>
 							{groupVariants.length === 0 && (
-								<p className="px-4 py-6 text-center text-sm text-neutral-400">
+								<p className="px-4 py-6 text-center text-sm text-muted">
 									{m.no_options()}
 								</p>
 							)}
@@ -650,7 +829,7 @@ function VariantsEditor({
 					);
 				})}
 				{groups.length === 0 && (
-					<p className="rounded-xl border border-dashed p-6 text-center text-sm text-neutral-400">
+					<p className="rounded-ui border border-dashed border-ui-border p-6 text-center text-sm text-muted">
 						{m.no_variant_groups()}
 					</p>
 				)}
@@ -700,46 +879,52 @@ function InlineVariantGroupFields({
 		'idle',
 	);
 	const [saveError, setSaveError] = useState('');
-	const save = async (nextName = name, nextDisplayType = displayType) => {
+	const onSaveRef = useRef(onSave);
+	onSaveRef.current = onSave;
+	useEffect(() => {
 		const cleanName: LocalizedText = {
-			en: nextName.en.trim(),
-			...(nextName.so?.trim() ? { so: nextName.so.trim() } : {}),
+			en: name.en.trim(),
+			...(name.so?.trim() ? { so: name.so.trim() } : {}),
 		};
 		const unchangedName =
 			cleanName.en === group.name.en &&
 			(cleanName.so ?? '') === (group.name.so ?? '');
-		if (unchangedName && nextDisplayType === group.displayType) return;
-		setSaveState('saving');
-		setSaveError('');
-		try {
-			await onSave({
-				id: group.id,
-				name: cleanName,
-				displayType: nextDisplayType,
-			});
-			setSaveState('saved');
-			successFeedback();
-			window.setTimeout(() => setSaveState('idle'), 1200);
-		} catch (cause) {
-			setSaveState('idle');
-			setSaveError(
-				cause instanceof Error ? cause.message : 'Unable to save option group',
-			);
-		}
-	};
-	useEffect(() => {
-		if (
-			name.en.trim() === group.name.en &&
-			(name.so?.trim() ?? '') === (group.name.so ?? '')
-		)
-			return;
+		if (unchangedName && displayType === group.displayType) return;
 		const timeout = window.setTimeout(() => {
-			void save(name, displayType);
+			setSaveState('saving');
+			setSaveError('');
+			void onSaveRef
+				.current({
+					id: group.id,
+					name: cleanName,
+					displayType,
+				})
+				.then(() => {
+					setSaveState('saved');
+					successFeedback();
+					window.setTimeout(() => setSaveState('idle'), 1200);
+				})
+				.catch((cause: unknown) => {
+					setSaveState('idle');
+					setSaveError(
+						cause instanceof Error
+							? cause.message
+							: 'Unable to save option group',
+					);
+				});
 		}, 500);
 		return () => window.clearTimeout(timeout);
-	}, [name.en, name.so, displayType, group.name.en, group.name.so]);
+	}, [
+		name.en,
+		name.so,
+		displayType,
+		group.id,
+		group.name.en,
+		group.name.so,
+		group.displayType,
+	]);
 	return (
-		<div className="grid gap-3 md:grid-cols-[1fr_15rem_auto] md:items-end">
+		<div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_22rem] md:gap-x-4 md:gap-y-0">
 			<LocalizedTextField
 				label={m.option_group_name()}
 				value={name}
@@ -747,34 +932,39 @@ function InlineVariantGroupFields({
 				maxLength={80}
 				englishRequired={false}
 			/>
-			<label className="text-xs font-semibold text-neutral-600">
-				{m.selection_style()}
+			<div>
+				<label
+					htmlFor={`variant-group-display-${group.id}`}
+					className="flex min-h-8 items-center text-sm font-semibold text-foreground"
+				>
+					{m.selection_style()}
+				</label>
 				<select
+					id={`variant-group-display-${group.id}`}
 					value={displayType}
-					onChange={async (event) => {
-						const next = event.target.value as VariantDisplayType;
-						setDisplayType(next);
-						await save(name, next);
-					}}
-					className="mt-1.5 h-10 w-full rounded-lg border border-neutral-200 bg-white px-3 text-sm font-semibold outline-none focus:border-brand"
+					onChange={(event) =>
+						setDisplayType(event.target.value as VariantDisplayType)
+					}
+					className="ui-control mt-2 font-semibold"
 				>
 					<option value="radio">{m.single_choice()}</option>
 					<option value="checkboxes">{m.multiple_choices()}</option>
 					<option value="pills">{m.button_choices()}</option>
 					<option value="select">{m.dropdown_choice()}</option>
 				</select>
-			</label>
-			<span
-				className={`pb-3 text-xs font-semibold ${saveError ? 'text-red-600' : 'text-neutral-400'}`}
-				aria-live="polite"
-			>
-				{saveError ||
-					(saveState === 'saving'
-						? m.saving()
-						: saveState === 'saved'
-							? m.saved()
-							: '')}
-			</span>
+				<span
+					data-error={Boolean(saveError)}
+					className="ui-field-feedback"
+					aria-live="polite"
+				>
+					{saveError ||
+						(saveState === 'saving'
+							? m.saving()
+							: saveState === 'saved'
+								? m.saved()
+								: '\u00A0')}
+				</span>
+			</div>
 		</div>
 	);
 }
@@ -812,18 +1002,20 @@ function CategoryMultiSelect({
 		);
 	return (
 		<div ref={rootRef} className="relative">
-			<div className="flex min-h-11 flex-wrap items-center gap-1.5 rounded-lg border border-neutral-200 bg-white p-1.5 focus-within:border-brand">
+			<div className="flex min-h-10 flex-wrap items-center gap-2 rounded-ui border border-ui-border bg-surface p-1 focus-within:border-brand">
 				{selected.map((category) => (
 					<span
 						key={category.id}
-						className="inline-flex items-center gap-1 rounded-full bg-brand/10 px-2.5 py-1 text-xs font-bold text-brand-dark"
+						className="inline-flex items-center gap-1 rounded-ui bg-info-tint px-2 py-1 text-xs font-bold text-brand"
 					>
 						{category.name.en}
 						<button
 							type="button"
 							onClick={() => toggle(category.id)}
-							aria-label={`Remove ${category.name.en}`}
-							className="rounded-full p-0.5 hover:bg-brand/15"
+							aria-label={m.remove_category({
+								name: category.name.en,
+							})}
+							className="rounded-ui p-1 hover:bg-surface-muted"
 						>
 							<X size={12} />
 						</button>
@@ -832,25 +1024,25 @@ function CategoryMultiSelect({
 				<button
 					type="button"
 					onClick={() => setOpen((current) => !current)}
-					className="flex min-w-32 flex-1 items-center gap-2 px-2 py-1 text-left text-sm text-neutral-500"
+					className="flex min-w-32 flex-1 items-center gap-2 px-2 py-1 text-left text-sm text-muted"
 				>
-					{selected.length ? 'Add category…' : 'Search categories…'}
+					{selected.length ? m.add_category() : m.search_categories()}
 					<ChevronDown size={15} className="ml-auto" />
 				</button>
 			</div>
 			{open && (
-				<div className="absolute z-30 mt-2 w-full overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-xl">
-					<div className="relative border-b p-2">
+				<div className="ui-menu absolute z-30 mt-2 w-full">
+					<div className="relative border-b border-ui-border p-2">
 						<Search
 							size={15}
-							className="absolute left-5 top-1/2 -translate-y-1/2 text-neutral-400"
+							className="absolute left-5 top-1/2 -translate-y-1/2 text-muted"
 						/>
 						<input
 							autoFocus
 							value={search}
 							onChange={(event) => setSearch(event.target.value)}
 							placeholder="Search categories…"
-							className="h-9 w-full rounded-lg bg-neutral-50 pl-9 pr-3 text-sm outline-none"
+							className="ui-control h-9 bg-surface-muted pl-9 pr-3"
 						/>
 					</div>
 					<div className="max-h-56 overflow-y-auto p-1.5">
@@ -861,10 +1053,10 @@ function CategoryMultiSelect({
 									key={category.id}
 									type="button"
 									onClick={() => toggle(category.id)}
-									className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm hover:bg-neutral-50"
+									className="flex min-h-10 w-full items-center gap-2 rounded-ui px-3 py-2 text-left text-sm hover:bg-surface-muted"
 								>
 									<span
-										className={`grid size-5 place-items-center rounded border ${isSelected ? 'border-brand bg-brand text-white' : 'border-neutral-200'}`}
+										className={`grid size-5 place-items-center rounded-ui border ${isSelected ? 'border-brand bg-brand text-white' : 'border-ui-border'}`}
 									>
 										{isSelected && <Check size={13} />}
 									</span>
@@ -873,7 +1065,7 @@ function CategoryMultiSelect({
 											{category.name.en}
 										</span>
 										{category.name.so && (
-											<span className="block truncate text-xs text-neutral-400">
+											<span className="block truncate text-xs text-muted">
 												{category.name.so}
 											</span>
 										)}
@@ -882,7 +1074,7 @@ function CategoryMultiSelect({
 							);
 						})}
 						{results.length === 0 && (
-							<p className="px-3 py-6 text-center text-sm text-neutral-400">
+							<p className="px-3 py-6 text-center text-sm text-muted">
 								No categories found
 							</p>
 						)}
@@ -917,9 +1109,11 @@ function VariantInlineForm({
 	type PricingMode = 'inherit' | 'replace' | 'addon';
 	const initialPricingMode: PricingMode = variant?.isAddonPrice
 		? 'addon'
-		: variant?.salePrice !== null && variant?.salePrice !== undefined
+		: (variant?.salePrice !== null && variant?.salePrice !== undefined) ||
+				(variant?.costPrice !== null && variant?.costPrice !== undefined)
 			? 'replace'
 			: 'inherit';
+	const [submitError, setSubmitError] = useState<string | null>(null);
 	const form = useAppForm({
 		defaultValues: {
 			name: variant?.name ?? { en: '' },
@@ -935,32 +1129,49 @@ function VariantInlineForm({
 			stock: variant?.stock ?? 0,
 			isAvailable: variant?.isAvailable ?? true,
 		},
-		onSubmit: async ({ value }) =>
-			onSubmit({
-				name: value.name,
-				costPrice: value.pricingMode === 'inherit' ? null : value.costPrice,
-				salePrice: value.pricingMode === 'inherit' ? null : value.salePrice,
-				isAddonPrice: value.pricingMode === 'addon',
-				stock: value.stock,
-				isAvailable: value.isAvailable,
-			}),
+		onSubmit: async ({ value }) => {
+			setSubmitError(null);
+			try {
+				await onSubmit({
+					name: value.name,
+					costPrice: value.pricingMode === 'inherit' ? null : value.costPrice,
+					salePrice: value.pricingMode === 'inherit' ? null : value.salePrice,
+					isAddonPrice: value.pricingMode === 'addon',
+					stock: value.stock,
+					isAvailable: value.isAvailable,
+				});
+			} catch (cause) {
+				setSubmitError(
+					cause instanceof Error ? cause.message : m.unable_save_variant(),
+				);
+			}
+		},
 	});
 	return (
 		<form
+			noValidate
 			onSubmit={(event) => {
-				event.preventDefault();
-				form.handleSubmit();
+				event.stopPropagation();
+				void submitFormAndFocusFirstError(event, form.handleSubmit);
 			}}
-			className="border-b bg-brand/[0.035] p-4"
+			className="border-b border-ui-border bg-info-tint/30 p-4"
 		>
+			<FormError message={submitError} />
 			<div className="grid gap-4">
 				<form.AppField
 					name="name"
+					validators={{
+						onChange: ({ value }) =>
+							value.en.trim() ? undefined : m.english_required(),
+					}}
 					children={(field) => (
 						<LocalizedTextField
+							id={field.name}
 							label={m.option_name()}
 							value={field.state.value}
 							onChange={field.handleChange}
+							onBlur={field.handleBlur}
+							error={fieldErrorMessage(field.state.meta.errors)}
 							maxLength={80}
 						/>
 					)}
@@ -990,7 +1201,11 @@ function VariantInlineForm({
 										key={value}
 										type="button"
 										onClick={() => field.handleChange(value)}
-										className={`rounded-xl border p-3 text-left transition ${field.state.value === value ? 'border-brand bg-brand/10 ring-2 ring-brand/10' : 'border-neutral-200 bg-white hover:border-neutral-300'}`}
+										className={`rounded-ui border p-3 text-left transition ${
+											field.state.value === value
+												? 'border-brand bg-info-tint ring-2 ring-info/20'
+												: 'border-ui-border bg-surface hover:border-ui-border-strong'
+										}`}
 									>
 										<span className="block text-sm font-bold">{label}</span>
 										<span className="mt-1 block text-xs leading-5 text-neutral-400">
@@ -1008,6 +1223,12 @@ function VariantInlineForm({
 							<div className="grid gap-3 sm:grid-cols-2">
 								<form.AppField
 									name="salePrice"
+									validators={{
+										onChange: ({ value }) =>
+											value === null || (Number.isFinite(value) && value >= 0)
+												? undefined
+												: m.sale_price_non_negative(),
+									}}
 									children={(field) => (
 										<field.TextField
 											label={
@@ -1021,6 +1242,12 @@ function VariantInlineForm({
 								/>
 								<form.AppField
 									name="costPrice"
+									validators={{
+										onChange: ({ value }) =>
+											value === null || (Number.isFinite(value) && value >= 0)
+												? undefined
+												: m.cost_price_non_negative(),
+									}}
 									children={(field) => (
 										<field.TextField
 											label={m.option_cost_price()}
@@ -1036,25 +1263,27 @@ function VariantInlineForm({
 					{trackInventory && (
 						<form.AppField
 							name="stock"
+							validators={{
+								onChange: ({ value }) =>
+									Number.isInteger(value) && value >= 0
+										? undefined
+										: m.stock_non_negative(),
+							}}
 							children={(field) => (
-								<field.TextField label="Stock" type="number" />
+								<field.TextField label={m.stock()} type="number" />
 							)}
 						/>
 					)}
 					<form.AppField
 						name="isAvailable"
-						children={(field) => <field.CheckboxField label="Enabled" />}
+						children={(field) => <field.CheckboxField label={m.enabled()} />}
 					/>
 				</div>
 			</div>
 			<div className="mt-3 flex justify-end gap-2">
-				<button
-					type="button"
-					onClick={onCancel}
-					className="rounded-lg border bg-white px-3 py-2 text-xs font-bold"
-				>
+				<Button type="button" onClick={onCancel} size="small">
 					{m.cancel()}
-				</button>
+				</Button>
 				<form.AppForm>
 					<form.SubmitButton>{m.save_variant()}</form.SubmitButton>
 				</form.AppForm>
@@ -1064,9 +1293,5 @@ function VariantInlineForm({
 }
 
 function Tag({ label }: { label: string }) {
-	return (
-		<span className="rounded-full bg-neutral-100 px-2 py-1 text-[10px] font-bold text-neutral-600">
-			{label}
-		</span>
-	);
+	return <StatusBadge>{label}</StatusBadge>;
 }

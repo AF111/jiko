@@ -11,22 +11,42 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as DashboardRouteImport } from './routes/dashboard'
+import { Route as KitchenRouteImport } from './routes/kitchen'
 import { Route as LoginRouteImport } from './routes/login'
-import { Route as MenuRouteImport } from './routes/menu'
+import { Route as PosRouteImport } from './routes/pos'
+import { Route as PrivacyRouteImport } from './routes/privacy'
+import { Route as RobotsDottxtRouteImport } from './routes/robots[.]txt'
+import { Route as SelectBranchRouteImport } from './routes/select-branch'
+import { Route as SitemapDotxmlRouteImport } from './routes/sitemap[.]xml'
+import { Route as TermsRouteImport } from './routes/terms'
 import { Route as ApiUploadRouteImport } from './routes/api.upload'
 import { Route as DashboardIndexRouteImport } from './routes/dashboard.index'
+import { Route as DashboardAuditLogRouteImport } from './routes/dashboard.audit-log'
+import { Route as DashboardBranchesRouteImport } from './routes/dashboard.branches'
 import { Route as DashboardCategoriesRouteImport } from './routes/dashboard.categories'
 import { Route as DashboardCustomersRouteImport } from './routes/dashboard.customers'
 import { Route as DashboardDiscountsRouteImport } from './routes/dashboard.discounts'
+import { Route as DashboardExpensesRouteImport } from './routes/dashboard.expenses'
 import { Route as DashboardItemsRouteImport } from './routes/dashboard.items'
+import { Route as DashboardNotificationsRouteImport } from './routes/dashboard.notifications'
+import { Route as DashboardOrdersRouteImport } from './routes/dashboard.orders'
+import { Route as DashboardPosSessionsRouteImport } from './routes/dashboard.pos-sessions'
 import { Route as DashboardProfileRouteImport } from './routes/dashboard.profile'
+import { Route as DashboardReportsRouteImport } from './routes/dashboard.reports'
 import { Route as DashboardSettingsRouteImport } from './routes/dashboard.settings'
 import { Route as DashboardStaffRouteImport } from './routes/dashboard.staff'
+import { Route as DashboardSetupRouteImport } from './routes/dashboard_.setup'
+import { Route as DisplayTokenRouteImport } from './routes/display.$token'
+import { Route as OldIndexRouteImport } from './routes/old.index'
+import { Route as PosIndexRouteImport } from './routes/pos.index'
+import { Route as PosSessionIdRouteImport } from './routes/pos.$sessionId'
 import { Route as RRestaurantSlugRouteImport } from './routes/r.$restaurantSlug'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 import { Route as ApiImagesSplatRouteImport } from './routes/api.images.$'
 import { Route as ApiRpcSplatRouteImport } from './routes/api.rpc.$'
 import { Route as ApiV1SplatRouteImport } from './routes/api.v1.$'
+import { Route as DashboardBranchesIndexRouteImport } from './routes/dashboard.branches.index'
+import { Route as DashboardBranchesBranchIdRouteImport } from './routes/dashboard.branches.$branchId'
 import { Route as DashboardCategoriesIndexRouteImport } from './routes/dashboard.categories.index'
 import { Route as DashboardCategoriesCategorySlugRouteImport } from './routes/dashboard.categories.$categorySlug'
 import { Route as DashboardCustomersIndexRouteImport } from './routes/dashboard.customers.index'
@@ -35,12 +55,24 @@ import { Route as DashboardCustomersNewRouteImport } from './routes/dashboard.cu
 import { Route as DashboardDiscountsIndexRouteImport } from './routes/dashboard.discounts.index'
 import { Route as DashboardDiscountsDiscountIdRouteImport } from './routes/dashboard.discounts.$discountId'
 import { Route as DashboardDiscountsNewRouteImport } from './routes/dashboard.discounts.new'
+import { Route as DashboardExpensesIndexRouteImport } from './routes/dashboard.expenses.index'
+import { Route as DashboardExpensesExpenseIdRouteImport } from './routes/dashboard.expenses.$expenseId'
+import { Route as DashboardExpensesNewRouteImport } from './routes/dashboard.expenses.new'
 import { Route as DashboardItemsIndexRouteImport } from './routes/dashboard.items.index'
 import { Route as DashboardItemsItemSlugRouteImport } from './routes/dashboard.items.$itemSlug'
+import { Route as DashboardOrdersIndexRouteImport } from './routes/dashboard.orders.index'
+import { Route as DashboardOrdersOrderIdRouteImport } from './routes/dashboard.orders.$orderId'
+import { Route as DashboardPosSessionsIndexRouteImport } from './routes/dashboard.pos-sessions.index'
+import { Route as DashboardPosSessionsSessionIdRouteImport } from './routes/dashboard.pos-sessions.$sessionId'
+import { Route as DashboardSettingsDisplayLinksRouteImport } from './routes/dashboard.settings_.display-links'
+import { Route as DashboardSettingsLoyaltyRouteImport } from './routes/dashboard.settings_.loyalty'
+import { Route as DashboardSettingsPaymentsRouteImport } from './routes/dashboard.settings_.payments'
+import { Route as DashboardSettingsSupportRouteImport } from './routes/dashboard.settings_.support'
 import { Route as DashboardStaffIndexRouteImport } from './routes/dashboard.staff.index'
 import { Route as DashboardStaffStaffIdRouteImport } from './routes/dashboard.staff.$staffId'
 import { Route as DashboardStaffNewRouteImport } from './routes/dashboard.staff.new'
 import { Route as RRestaurantSlugIndexRouteImport } from './routes/r.$restaurantSlug.index'
+import { Route as RRestaurantSlugAccountRouteImport } from './routes/r.$restaurantSlug.account'
 import { Route as RRestaurantSlugMenuRouteImport } from './routes/r.$restaurantSlug.menu'
 
 const IndexRoute = IndexRouteImport.update({
@@ -53,14 +85,44 @@ const DashboardRoute = DashboardRouteImport.update({
   path: '/dashboard',
   getParentRoute: () => rootRouteImport,
 } as any)
+const KitchenRoute = KitchenRouteImport.update({
+  id: '/kitchen',
+  path: '/kitchen',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
-const MenuRoute = MenuRouteImport.update({
-  id: '/menu',
-  path: '/menu',
+const PosRoute = PosRouteImport.update({
+  id: '/pos',
+  path: '/pos',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PrivacyRoute = PrivacyRouteImport.update({
+  id: '/privacy',
+  path: '/privacy',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RobotsDottxtRoute = RobotsDottxtRouteImport.update({
+  id: '/robots.txt',
+  path: '/robots.txt',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SelectBranchRoute = SelectBranchRouteImport.update({
+  id: '/select-branch',
+  path: '/select-branch',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SitemapDotxmlRoute = SitemapDotxmlRouteImport.update({
+  id: '/sitemap.xml',
+  path: '/sitemap.xml',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TermsRoute = TermsRouteImport.update({
+  id: '/terms',
+  path: '/terms',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiUploadRoute = ApiUploadRouteImport.update({
@@ -71,6 +133,16 @@ const ApiUploadRoute = ApiUploadRouteImport.update({
 const DashboardIndexRoute = DashboardIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => DashboardRoute,
+} as any)
+const DashboardAuditLogRoute = DashboardAuditLogRouteImport.update({
+  id: '/audit-log',
+  path: '/audit-log',
+  getParentRoute: () => DashboardRoute,
+} as any)
+const DashboardBranchesRoute = DashboardBranchesRouteImport.update({
+  id: '/branches',
+  path: '/branches',
   getParentRoute: () => DashboardRoute,
 } as any)
 const DashboardCategoriesRoute = DashboardCategoriesRouteImport.update({
@@ -88,14 +160,39 @@ const DashboardDiscountsRoute = DashboardDiscountsRouteImport.update({
   path: '/discounts',
   getParentRoute: () => DashboardRoute,
 } as any)
+const DashboardExpensesRoute = DashboardExpensesRouteImport.update({
+  id: '/expenses',
+  path: '/expenses',
+  getParentRoute: () => DashboardRoute,
+} as any)
 const DashboardItemsRoute = DashboardItemsRouteImport.update({
   id: '/items',
   path: '/items',
   getParentRoute: () => DashboardRoute,
 } as any)
+const DashboardNotificationsRoute = DashboardNotificationsRouteImport.update({
+  id: '/notifications',
+  path: '/notifications',
+  getParentRoute: () => DashboardRoute,
+} as any)
+const DashboardOrdersRoute = DashboardOrdersRouteImport.update({
+  id: '/orders',
+  path: '/orders',
+  getParentRoute: () => DashboardRoute,
+} as any)
+const DashboardPosSessionsRoute = DashboardPosSessionsRouteImport.update({
+  id: '/pos-sessions',
+  path: '/pos-sessions',
+  getParentRoute: () => DashboardRoute,
+} as any)
 const DashboardProfileRoute = DashboardProfileRouteImport.update({
   id: '/profile',
   path: '/profile',
+  getParentRoute: () => DashboardRoute,
+} as any)
+const DashboardReportsRoute = DashboardReportsRouteImport.update({
+  id: '/reports',
+  path: '/reports',
   getParentRoute: () => DashboardRoute,
 } as any)
 const DashboardSettingsRoute = DashboardSettingsRouteImport.update({
@@ -107,6 +204,31 @@ const DashboardStaffRoute = DashboardStaffRouteImport.update({
   id: '/staff',
   path: '/staff',
   getParentRoute: () => DashboardRoute,
+} as any)
+const DashboardSetupRoute = DashboardSetupRouteImport.update({
+  id: '/dashboard_/setup',
+  path: '/dashboard/setup',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DisplayTokenRoute = DisplayTokenRouteImport.update({
+  id: '/display/$token',
+  path: '/display/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OldIndexRoute = OldIndexRouteImport.update({
+  id: '/old/',
+  path: '/old/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PosIndexRoute = PosIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => PosRoute,
+} as any)
+const PosSessionIdRoute = PosSessionIdRouteImport.update({
+  id: '/$sessionId',
+  path: '/$sessionId',
+  getParentRoute: () => PosRoute,
 } as any)
 const RRestaurantSlugRoute = RRestaurantSlugRouteImport.update({
   id: '/r/$restaurantSlug',
@@ -133,6 +255,17 @@ const ApiV1SplatRoute = ApiV1SplatRouteImport.update({
   path: '/api/v1/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DashboardBranchesIndexRoute = DashboardBranchesIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => DashboardBranchesRoute,
+} as any)
+const DashboardBranchesBranchIdRoute =
+  DashboardBranchesBranchIdRouteImport.update({
+    id: '/$branchId',
+    path: '/$branchId',
+    getParentRoute: () => DashboardBranchesRoute,
+  } as any)
 const DashboardCategoriesIndexRoute =
   DashboardCategoriesIndexRouteImport.update({
     id: '/',
@@ -177,6 +310,22 @@ const DashboardDiscountsNewRoute = DashboardDiscountsNewRouteImport.update({
   path: '/new',
   getParentRoute: () => DashboardDiscountsRoute,
 } as any)
+const DashboardExpensesIndexRoute = DashboardExpensesIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => DashboardExpensesRoute,
+} as any)
+const DashboardExpensesExpenseIdRoute =
+  DashboardExpensesExpenseIdRouteImport.update({
+    id: '/$expenseId',
+    path: '/$expenseId',
+    getParentRoute: () => DashboardExpensesRoute,
+  } as any)
+const DashboardExpensesNewRoute = DashboardExpensesNewRouteImport.update({
+  id: '/new',
+  path: '/new',
+  getParentRoute: () => DashboardExpensesRoute,
+} as any)
 const DashboardItemsIndexRoute = DashboardItemsIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -187,6 +336,52 @@ const DashboardItemsItemSlugRoute = DashboardItemsItemSlugRouteImport.update({
   path: '/$itemSlug',
   getParentRoute: () => DashboardItemsRoute,
 } as any)
+const DashboardOrdersIndexRoute = DashboardOrdersIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => DashboardOrdersRoute,
+} as any)
+const DashboardOrdersOrderIdRoute = DashboardOrdersOrderIdRouteImport.update({
+  id: '/$orderId',
+  path: '/$orderId',
+  getParentRoute: () => DashboardOrdersRoute,
+} as any)
+const DashboardPosSessionsIndexRoute =
+  DashboardPosSessionsIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => DashboardPosSessionsRoute,
+  } as any)
+const DashboardPosSessionsSessionIdRoute =
+  DashboardPosSessionsSessionIdRouteImport.update({
+    id: '/$sessionId',
+    path: '/$sessionId',
+    getParentRoute: () => DashboardPosSessionsRoute,
+  } as any)
+const DashboardSettingsDisplayLinksRoute =
+  DashboardSettingsDisplayLinksRouteImport.update({
+    id: '/settings_/display-links',
+    path: '/settings/display-links',
+    getParentRoute: () => DashboardRoute,
+  } as any)
+const DashboardSettingsLoyaltyRoute =
+  DashboardSettingsLoyaltyRouteImport.update({
+    id: '/settings_/loyalty',
+    path: '/settings/loyalty',
+    getParentRoute: () => DashboardRoute,
+  } as any)
+const DashboardSettingsPaymentsRoute =
+  DashboardSettingsPaymentsRouteImport.update({
+    id: '/settings_/payments',
+    path: '/settings/payments',
+    getParentRoute: () => DashboardRoute,
+  } as any)
+const DashboardSettingsSupportRoute =
+  DashboardSettingsSupportRouteImport.update({
+    id: '/settings_/support',
+    path: '/settings/support',
+    getParentRoute: () => DashboardRoute,
+  } as any)
 const DashboardStaffIndexRoute = DashboardStaffIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -207,6 +402,11 @@ const RRestaurantSlugIndexRoute = RRestaurantSlugIndexRouteImport.update({
   path: '/',
   getParentRoute: () => RRestaurantSlugRoute,
 } as any)
+const RRestaurantSlugAccountRoute = RRestaurantSlugAccountRouteImport.update({
+  id: '/account',
+  path: '/account',
+  getParentRoute: () => RRestaurantSlugRoute,
+} as any)
 const RRestaurantSlugMenuRoute = RRestaurantSlugMenuRouteImport.update({
   id: '/menu',
   path: '/menu',
@@ -216,63 +416,122 @@ const RRestaurantSlugMenuRoute = RRestaurantSlugMenuRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/dashboard': typeof DashboardRouteWithChildren
+  '/kitchen': typeof KitchenRoute
   '/login': typeof LoginRoute
-  '/menu': typeof MenuRoute
+  '/pos': typeof PosRouteWithChildren
+  '/privacy': typeof PrivacyRoute
+  '/robots.txt': typeof RobotsDottxtRoute
+  '/select-branch': typeof SelectBranchRoute
+  '/sitemap.xml': typeof SitemapDotxmlRoute
+  '/terms': typeof TermsRoute
   '/api/upload': typeof ApiUploadRoute
+  '/dashboard/audit-log': typeof DashboardAuditLogRoute
+  '/dashboard/branches': typeof DashboardBranchesRouteWithChildren
   '/dashboard/categories': typeof DashboardCategoriesRouteWithChildren
   '/dashboard/customers': typeof DashboardCustomersRouteWithChildren
   '/dashboard/discounts': typeof DashboardDiscountsRouteWithChildren
+  '/dashboard/expenses': typeof DashboardExpensesRouteWithChildren
   '/dashboard/items': typeof DashboardItemsRouteWithChildren
+  '/dashboard/notifications': typeof DashboardNotificationsRoute
+  '/dashboard/orders': typeof DashboardOrdersRouteWithChildren
+  '/dashboard/pos-sessions': typeof DashboardPosSessionsRouteWithChildren
   '/dashboard/profile': typeof DashboardProfileRoute
+  '/dashboard/reports': typeof DashboardReportsRoute
   '/dashboard/settings': typeof DashboardSettingsRoute
   '/dashboard/staff': typeof DashboardStaffRouteWithChildren
+  '/dashboard/setup': typeof DashboardSetupRoute
+  '/display/$token': typeof DisplayTokenRoute
+  '/pos/$sessionId': typeof PosSessionIdRoute
   '/r/$restaurantSlug': typeof RRestaurantSlugRouteWithChildren
   '/dashboard/': typeof DashboardIndexRoute
+  '/old/': typeof OldIndexRoute
+  '/pos/': typeof PosIndexRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/images/$': typeof ApiImagesSplatRoute
   '/api/rpc/$': typeof ApiRpcSplatRoute
   '/api/v1/$': typeof ApiV1SplatRoute
+  '/dashboard/branches/$branchId': typeof DashboardBranchesBranchIdRoute
   '/dashboard/categories/$categorySlug': typeof DashboardCategoriesCategorySlugRoute
   '/dashboard/customers/$customerId': typeof DashboardCustomersCustomerIdRoute
   '/dashboard/customers/new': typeof DashboardCustomersNewRoute
   '/dashboard/discounts/$discountId': typeof DashboardDiscountsDiscountIdRoute
   '/dashboard/discounts/new': typeof DashboardDiscountsNewRoute
+  '/dashboard/expenses/$expenseId': typeof DashboardExpensesExpenseIdRoute
+  '/dashboard/expenses/new': typeof DashboardExpensesNewRoute
   '/dashboard/items/$itemSlug': typeof DashboardItemsItemSlugRoute
+  '/dashboard/orders/$orderId': typeof DashboardOrdersOrderIdRoute
+  '/dashboard/pos-sessions/$sessionId': typeof DashboardPosSessionsSessionIdRoute
+  '/dashboard/settings/display-links': typeof DashboardSettingsDisplayLinksRoute
+  '/dashboard/settings/loyalty': typeof DashboardSettingsLoyaltyRoute
+  '/dashboard/settings/payments': typeof DashboardSettingsPaymentsRoute
+  '/dashboard/settings/support': typeof DashboardSettingsSupportRoute
   '/dashboard/staff/$staffId': typeof DashboardStaffStaffIdRoute
   '/dashboard/staff/new': typeof DashboardStaffNewRoute
+  '/r/$restaurantSlug/account': typeof RRestaurantSlugAccountRoute
   '/r/$restaurantSlug/menu': typeof RRestaurantSlugMenuRoute
+  '/dashboard/branches/': typeof DashboardBranchesIndexRoute
   '/dashboard/categories/': typeof DashboardCategoriesIndexRoute
   '/dashboard/customers/': typeof DashboardCustomersIndexRoute
   '/dashboard/discounts/': typeof DashboardDiscountsIndexRoute
+  '/dashboard/expenses/': typeof DashboardExpensesIndexRoute
   '/dashboard/items/': typeof DashboardItemsIndexRoute
+  '/dashboard/orders/': typeof DashboardOrdersIndexRoute
+  '/dashboard/pos-sessions/': typeof DashboardPosSessionsIndexRoute
   '/dashboard/staff/': typeof DashboardStaffIndexRoute
   '/r/$restaurantSlug/': typeof RRestaurantSlugIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/kitchen': typeof KitchenRoute
   '/login': typeof LoginRoute
-  '/menu': typeof MenuRoute
+  '/privacy': typeof PrivacyRoute
+  '/robots.txt': typeof RobotsDottxtRoute
+  '/select-branch': typeof SelectBranchRoute
+  '/sitemap.xml': typeof SitemapDotxmlRoute
+  '/terms': typeof TermsRoute
   '/api/upload': typeof ApiUploadRoute
+  '/dashboard/audit-log': typeof DashboardAuditLogRoute
+  '/dashboard/notifications': typeof DashboardNotificationsRoute
   '/dashboard/profile': typeof DashboardProfileRoute
+  '/dashboard/reports': typeof DashboardReportsRoute
   '/dashboard/settings': typeof DashboardSettingsRoute
+  '/dashboard/setup': typeof DashboardSetupRoute
+  '/display/$token': typeof DisplayTokenRoute
+  '/pos/$sessionId': typeof PosSessionIdRoute
   '/dashboard': typeof DashboardIndexRoute
+  '/old': typeof OldIndexRoute
+  '/pos': typeof PosIndexRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/images/$': typeof ApiImagesSplatRoute
   '/api/rpc/$': typeof ApiRpcSplatRoute
   '/api/v1/$': typeof ApiV1SplatRoute
+  '/dashboard/branches/$branchId': typeof DashboardBranchesBranchIdRoute
   '/dashboard/categories/$categorySlug': typeof DashboardCategoriesCategorySlugRoute
   '/dashboard/customers/$customerId': typeof DashboardCustomersCustomerIdRoute
   '/dashboard/customers/new': typeof DashboardCustomersNewRoute
   '/dashboard/discounts/$discountId': typeof DashboardDiscountsDiscountIdRoute
   '/dashboard/discounts/new': typeof DashboardDiscountsNewRoute
+  '/dashboard/expenses/$expenseId': typeof DashboardExpensesExpenseIdRoute
+  '/dashboard/expenses/new': typeof DashboardExpensesNewRoute
   '/dashboard/items/$itemSlug': typeof DashboardItemsItemSlugRoute
+  '/dashboard/orders/$orderId': typeof DashboardOrdersOrderIdRoute
+  '/dashboard/pos-sessions/$sessionId': typeof DashboardPosSessionsSessionIdRoute
+  '/dashboard/settings/display-links': typeof DashboardSettingsDisplayLinksRoute
+  '/dashboard/settings/loyalty': typeof DashboardSettingsLoyaltyRoute
+  '/dashboard/settings/payments': typeof DashboardSettingsPaymentsRoute
+  '/dashboard/settings/support': typeof DashboardSettingsSupportRoute
   '/dashboard/staff/$staffId': typeof DashboardStaffStaffIdRoute
   '/dashboard/staff/new': typeof DashboardStaffNewRoute
+  '/r/$restaurantSlug/account': typeof RRestaurantSlugAccountRoute
   '/r/$restaurantSlug/menu': typeof RRestaurantSlugMenuRoute
+  '/dashboard/branches': typeof DashboardBranchesIndexRoute
   '/dashboard/categories': typeof DashboardCategoriesIndexRoute
   '/dashboard/customers': typeof DashboardCustomersIndexRoute
   '/dashboard/discounts': typeof DashboardDiscountsIndexRoute
+  '/dashboard/expenses': typeof DashboardExpensesIndexRoute
   '/dashboard/items': typeof DashboardItemsIndexRoute
+  '/dashboard/orders': typeof DashboardOrdersIndexRoute
+  '/dashboard/pos-sessions': typeof DashboardPosSessionsIndexRoute
   '/dashboard/staff': typeof DashboardStaffIndexRoute
   '/r/$restaurantSlug': typeof RRestaurantSlugIndexRoute
 }
@@ -280,35 +539,67 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/dashboard': typeof DashboardRouteWithChildren
+  '/kitchen': typeof KitchenRoute
   '/login': typeof LoginRoute
-  '/menu': typeof MenuRoute
+  '/pos': typeof PosRouteWithChildren
+  '/privacy': typeof PrivacyRoute
+  '/robots.txt': typeof RobotsDottxtRoute
+  '/select-branch': typeof SelectBranchRoute
+  '/sitemap.xml': typeof SitemapDotxmlRoute
+  '/terms': typeof TermsRoute
   '/api/upload': typeof ApiUploadRoute
+  '/dashboard/audit-log': typeof DashboardAuditLogRoute
+  '/dashboard/branches': typeof DashboardBranchesRouteWithChildren
   '/dashboard/categories': typeof DashboardCategoriesRouteWithChildren
   '/dashboard/customers': typeof DashboardCustomersRouteWithChildren
   '/dashboard/discounts': typeof DashboardDiscountsRouteWithChildren
+  '/dashboard/expenses': typeof DashboardExpensesRouteWithChildren
   '/dashboard/items': typeof DashboardItemsRouteWithChildren
+  '/dashboard/notifications': typeof DashboardNotificationsRoute
+  '/dashboard/orders': typeof DashboardOrdersRouteWithChildren
+  '/dashboard/pos-sessions': typeof DashboardPosSessionsRouteWithChildren
   '/dashboard/profile': typeof DashboardProfileRoute
+  '/dashboard/reports': typeof DashboardReportsRoute
   '/dashboard/settings': typeof DashboardSettingsRoute
   '/dashboard/staff': typeof DashboardStaffRouteWithChildren
+  '/dashboard_/setup': typeof DashboardSetupRoute
+  '/display/$token': typeof DisplayTokenRoute
+  '/pos/$sessionId': typeof PosSessionIdRoute
   '/r/$restaurantSlug': typeof RRestaurantSlugRouteWithChildren
   '/dashboard/': typeof DashboardIndexRoute
+  '/old/': typeof OldIndexRoute
+  '/pos/': typeof PosIndexRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/images/$': typeof ApiImagesSplatRoute
   '/api/rpc/$': typeof ApiRpcSplatRoute
   '/api/v1/$': typeof ApiV1SplatRoute
+  '/dashboard/branches/$branchId': typeof DashboardBranchesBranchIdRoute
   '/dashboard/categories/$categorySlug': typeof DashboardCategoriesCategorySlugRoute
   '/dashboard/customers/$customerId': typeof DashboardCustomersCustomerIdRoute
   '/dashboard/customers/new': typeof DashboardCustomersNewRoute
   '/dashboard/discounts/$discountId': typeof DashboardDiscountsDiscountIdRoute
   '/dashboard/discounts/new': typeof DashboardDiscountsNewRoute
+  '/dashboard/expenses/$expenseId': typeof DashboardExpensesExpenseIdRoute
+  '/dashboard/expenses/new': typeof DashboardExpensesNewRoute
   '/dashboard/items/$itemSlug': typeof DashboardItemsItemSlugRoute
+  '/dashboard/orders/$orderId': typeof DashboardOrdersOrderIdRoute
+  '/dashboard/pos-sessions/$sessionId': typeof DashboardPosSessionsSessionIdRoute
+  '/dashboard/settings_/display-links': typeof DashboardSettingsDisplayLinksRoute
+  '/dashboard/settings_/loyalty': typeof DashboardSettingsLoyaltyRoute
+  '/dashboard/settings_/payments': typeof DashboardSettingsPaymentsRoute
+  '/dashboard/settings_/support': typeof DashboardSettingsSupportRoute
   '/dashboard/staff/$staffId': typeof DashboardStaffStaffIdRoute
   '/dashboard/staff/new': typeof DashboardStaffNewRoute
+  '/r/$restaurantSlug/account': typeof RRestaurantSlugAccountRoute
   '/r/$restaurantSlug/menu': typeof RRestaurantSlugMenuRoute
+  '/dashboard/branches/': typeof DashboardBranchesIndexRoute
   '/dashboard/categories/': typeof DashboardCategoriesIndexRoute
   '/dashboard/customers/': typeof DashboardCustomersIndexRoute
   '/dashboard/discounts/': typeof DashboardDiscountsIndexRoute
+  '/dashboard/expenses/': typeof DashboardExpensesIndexRoute
   '/dashboard/items/': typeof DashboardItemsIndexRoute
+  '/dashboard/orders/': typeof DashboardOrdersIndexRoute
+  '/dashboard/pos-sessions/': typeof DashboardPosSessionsIndexRoute
   '/dashboard/staff/': typeof DashboardStaffIndexRoute
   '/r/$restaurantSlug/': typeof RRestaurantSlugIndexRoute
 }
@@ -317,98 +608,189 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/dashboard'
+    | '/kitchen'
     | '/login'
-    | '/menu'
+    | '/pos'
+    | '/privacy'
+    | '/robots.txt'
+    | '/select-branch'
+    | '/sitemap.xml'
+    | '/terms'
     | '/api/upload'
+    | '/dashboard/audit-log'
+    | '/dashboard/branches'
     | '/dashboard/categories'
     | '/dashboard/customers'
     | '/dashboard/discounts'
+    | '/dashboard/expenses'
     | '/dashboard/items'
+    | '/dashboard/notifications'
+    | '/dashboard/orders'
+    | '/dashboard/pos-sessions'
     | '/dashboard/profile'
+    | '/dashboard/reports'
     | '/dashboard/settings'
     | '/dashboard/staff'
+    | '/dashboard/setup'
+    | '/display/$token'
+    | '/pos/$sessionId'
     | '/r/$restaurantSlug'
     | '/dashboard/'
+    | '/old/'
+    | '/pos/'
     | '/api/auth/$'
     | '/api/images/$'
     | '/api/rpc/$'
     | '/api/v1/$'
+    | '/dashboard/branches/$branchId'
     | '/dashboard/categories/$categorySlug'
     | '/dashboard/customers/$customerId'
     | '/dashboard/customers/new'
     | '/dashboard/discounts/$discountId'
     | '/dashboard/discounts/new'
+    | '/dashboard/expenses/$expenseId'
+    | '/dashboard/expenses/new'
     | '/dashboard/items/$itemSlug'
+    | '/dashboard/orders/$orderId'
+    | '/dashboard/pos-sessions/$sessionId'
+    | '/dashboard/settings/display-links'
+    | '/dashboard/settings/loyalty'
+    | '/dashboard/settings/payments'
+    | '/dashboard/settings/support'
     | '/dashboard/staff/$staffId'
     | '/dashboard/staff/new'
+    | '/r/$restaurantSlug/account'
     | '/r/$restaurantSlug/menu'
+    | '/dashboard/branches/'
     | '/dashboard/categories/'
     | '/dashboard/customers/'
     | '/dashboard/discounts/'
+    | '/dashboard/expenses/'
     | '/dashboard/items/'
+    | '/dashboard/orders/'
+    | '/dashboard/pos-sessions/'
     | '/dashboard/staff/'
     | '/r/$restaurantSlug/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/kitchen'
     | '/login'
-    | '/menu'
+    | '/privacy'
+    | '/robots.txt'
+    | '/select-branch'
+    | '/sitemap.xml'
+    | '/terms'
     | '/api/upload'
+    | '/dashboard/audit-log'
+    | '/dashboard/notifications'
     | '/dashboard/profile'
+    | '/dashboard/reports'
     | '/dashboard/settings'
+    | '/dashboard/setup'
+    | '/display/$token'
+    | '/pos/$sessionId'
     | '/dashboard'
+    | '/old'
+    | '/pos'
     | '/api/auth/$'
     | '/api/images/$'
     | '/api/rpc/$'
     | '/api/v1/$'
+    | '/dashboard/branches/$branchId'
     | '/dashboard/categories/$categorySlug'
     | '/dashboard/customers/$customerId'
     | '/dashboard/customers/new'
     | '/dashboard/discounts/$discountId'
     | '/dashboard/discounts/new'
+    | '/dashboard/expenses/$expenseId'
+    | '/dashboard/expenses/new'
     | '/dashboard/items/$itemSlug'
+    | '/dashboard/orders/$orderId'
+    | '/dashboard/pos-sessions/$sessionId'
+    | '/dashboard/settings/display-links'
+    | '/dashboard/settings/loyalty'
+    | '/dashboard/settings/payments'
+    | '/dashboard/settings/support'
     | '/dashboard/staff/$staffId'
     | '/dashboard/staff/new'
+    | '/r/$restaurantSlug/account'
     | '/r/$restaurantSlug/menu'
+    | '/dashboard/branches'
     | '/dashboard/categories'
     | '/dashboard/customers'
     | '/dashboard/discounts'
+    | '/dashboard/expenses'
     | '/dashboard/items'
+    | '/dashboard/orders'
+    | '/dashboard/pos-sessions'
     | '/dashboard/staff'
     | '/r/$restaurantSlug'
   id:
     | '__root__'
     | '/'
     | '/dashboard'
+    | '/kitchen'
     | '/login'
-    | '/menu'
+    | '/pos'
+    | '/privacy'
+    | '/robots.txt'
+    | '/select-branch'
+    | '/sitemap.xml'
+    | '/terms'
     | '/api/upload'
+    | '/dashboard/audit-log'
+    | '/dashboard/branches'
     | '/dashboard/categories'
     | '/dashboard/customers'
     | '/dashboard/discounts'
+    | '/dashboard/expenses'
     | '/dashboard/items'
+    | '/dashboard/notifications'
+    | '/dashboard/orders'
+    | '/dashboard/pos-sessions'
     | '/dashboard/profile'
+    | '/dashboard/reports'
     | '/dashboard/settings'
     | '/dashboard/staff'
+    | '/dashboard_/setup'
+    | '/display/$token'
+    | '/pos/$sessionId'
     | '/r/$restaurantSlug'
     | '/dashboard/'
+    | '/old/'
+    | '/pos/'
     | '/api/auth/$'
     | '/api/images/$'
     | '/api/rpc/$'
     | '/api/v1/$'
+    | '/dashboard/branches/$branchId'
     | '/dashboard/categories/$categorySlug'
     | '/dashboard/customers/$customerId'
     | '/dashboard/customers/new'
     | '/dashboard/discounts/$discountId'
     | '/dashboard/discounts/new'
+    | '/dashboard/expenses/$expenseId'
+    | '/dashboard/expenses/new'
     | '/dashboard/items/$itemSlug'
+    | '/dashboard/orders/$orderId'
+    | '/dashboard/pos-sessions/$sessionId'
+    | '/dashboard/settings_/display-links'
+    | '/dashboard/settings_/loyalty'
+    | '/dashboard/settings_/payments'
+    | '/dashboard/settings_/support'
     | '/dashboard/staff/$staffId'
     | '/dashboard/staff/new'
+    | '/r/$restaurantSlug/account'
     | '/r/$restaurantSlug/menu'
+    | '/dashboard/branches/'
     | '/dashboard/categories/'
     | '/dashboard/customers/'
     | '/dashboard/discounts/'
+    | '/dashboard/expenses/'
     | '/dashboard/items/'
+    | '/dashboard/orders/'
+    | '/dashboard/pos-sessions/'
     | '/dashboard/staff/'
     | '/r/$restaurantSlug/'
   fileRoutesById: FileRoutesById
@@ -416,10 +798,19 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   DashboardRoute: typeof DashboardRouteWithChildren
+  KitchenRoute: typeof KitchenRoute
   LoginRoute: typeof LoginRoute
-  MenuRoute: typeof MenuRoute
+  PosRoute: typeof PosRouteWithChildren
+  PrivacyRoute: typeof PrivacyRoute
+  RobotsDottxtRoute: typeof RobotsDottxtRoute
+  SelectBranchRoute: typeof SelectBranchRoute
+  SitemapDotxmlRoute: typeof SitemapDotxmlRoute
+  TermsRoute: typeof TermsRoute
   ApiUploadRoute: typeof ApiUploadRoute
+  DashboardSetupRoute: typeof DashboardSetupRoute
+  DisplayTokenRoute: typeof DisplayTokenRoute
   RRestaurantSlugRoute: typeof RRestaurantSlugRouteWithChildren
+  OldIndexRoute: typeof OldIndexRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiImagesSplatRoute: typeof ApiImagesSplatRoute
   ApiRpcSplatRoute: typeof ApiRpcSplatRoute
@@ -442,6 +833,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DashboardRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/kitchen': {
+      id: '/kitchen'
+      path: '/kitchen'
+      fullPath: '/kitchen'
+      preLoaderRoute: typeof KitchenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/login': {
       id: '/login'
       path: '/login'
@@ -449,11 +847,46 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/menu': {
-      id: '/menu'
-      path: '/menu'
-      fullPath: '/menu'
-      preLoaderRoute: typeof MenuRouteImport
+    '/pos': {
+      id: '/pos'
+      path: '/pos'
+      fullPath: '/pos'
+      preLoaderRoute: typeof PosRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/privacy': {
+      id: '/privacy'
+      path: '/privacy'
+      fullPath: '/privacy'
+      preLoaderRoute: typeof PrivacyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/robots.txt': {
+      id: '/robots.txt'
+      path: '/robots.txt'
+      fullPath: '/robots.txt'
+      preLoaderRoute: typeof RobotsDottxtRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/select-branch': {
+      id: '/select-branch'
+      path: '/select-branch'
+      fullPath: '/select-branch'
+      preLoaderRoute: typeof SelectBranchRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/sitemap.xml': {
+      id: '/sitemap.xml'
+      path: '/sitemap.xml'
+      fullPath: '/sitemap.xml'
+      preLoaderRoute: typeof SitemapDotxmlRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/terms': {
+      id: '/terms'
+      path: '/terms'
+      fullPath: '/terms'
+      preLoaderRoute: typeof TermsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/upload': {
@@ -468,6 +901,20 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/dashboard/'
       preLoaderRoute: typeof DashboardIndexRouteImport
+      parentRoute: typeof DashboardRoute
+    }
+    '/dashboard/audit-log': {
+      id: '/dashboard/audit-log'
+      path: '/audit-log'
+      fullPath: '/dashboard/audit-log'
+      preLoaderRoute: typeof DashboardAuditLogRouteImport
+      parentRoute: typeof DashboardRoute
+    }
+    '/dashboard/branches': {
+      id: '/dashboard/branches'
+      path: '/branches'
+      fullPath: '/dashboard/branches'
+      preLoaderRoute: typeof DashboardBranchesRouteImport
       parentRoute: typeof DashboardRoute
     }
     '/dashboard/categories': {
@@ -491,6 +938,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DashboardDiscountsRouteImport
       parentRoute: typeof DashboardRoute
     }
+    '/dashboard/expenses': {
+      id: '/dashboard/expenses'
+      path: '/expenses'
+      fullPath: '/dashboard/expenses'
+      preLoaderRoute: typeof DashboardExpensesRouteImport
+      parentRoute: typeof DashboardRoute
+    }
     '/dashboard/items': {
       id: '/dashboard/items'
       path: '/items'
@@ -498,11 +952,39 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DashboardItemsRouteImport
       parentRoute: typeof DashboardRoute
     }
+    '/dashboard/notifications': {
+      id: '/dashboard/notifications'
+      path: '/notifications'
+      fullPath: '/dashboard/notifications'
+      preLoaderRoute: typeof DashboardNotificationsRouteImport
+      parentRoute: typeof DashboardRoute
+    }
+    '/dashboard/orders': {
+      id: '/dashboard/orders'
+      path: '/orders'
+      fullPath: '/dashboard/orders'
+      preLoaderRoute: typeof DashboardOrdersRouteImport
+      parentRoute: typeof DashboardRoute
+    }
+    '/dashboard/pos-sessions': {
+      id: '/dashboard/pos-sessions'
+      path: '/pos-sessions'
+      fullPath: '/dashboard/pos-sessions'
+      preLoaderRoute: typeof DashboardPosSessionsRouteImport
+      parentRoute: typeof DashboardRoute
+    }
     '/dashboard/profile': {
       id: '/dashboard/profile'
       path: '/profile'
       fullPath: '/dashboard/profile'
       preLoaderRoute: typeof DashboardProfileRouteImport
+      parentRoute: typeof DashboardRoute
+    }
+    '/dashboard/reports': {
+      id: '/dashboard/reports'
+      path: '/reports'
+      fullPath: '/dashboard/reports'
+      preLoaderRoute: typeof DashboardReportsRouteImport
       parentRoute: typeof DashboardRoute
     }
     '/dashboard/settings': {
@@ -518,6 +1000,41 @@ declare module '@tanstack/react-router' {
       fullPath: '/dashboard/staff'
       preLoaderRoute: typeof DashboardStaffRouteImport
       parentRoute: typeof DashboardRoute
+    }
+    '/dashboard_/setup': {
+      id: '/dashboard_/setup'
+      path: '/dashboard/setup'
+      fullPath: '/dashboard/setup'
+      preLoaderRoute: typeof DashboardSetupRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/display/$token': {
+      id: '/display/$token'
+      path: '/display/$token'
+      fullPath: '/display/$token'
+      preLoaderRoute: typeof DisplayTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/old/': {
+      id: '/old/'
+      path: '/old'
+      fullPath: '/old/'
+      preLoaderRoute: typeof OldIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/pos/': {
+      id: '/pos/'
+      path: '/'
+      fullPath: '/pos/'
+      preLoaderRoute: typeof PosIndexRouteImport
+      parentRoute: typeof PosRoute
+    }
+    '/pos/$sessionId': {
+      id: '/pos/$sessionId'
+      path: '/$sessionId'
+      fullPath: '/pos/$sessionId'
+      preLoaderRoute: typeof PosSessionIdRouteImport
+      parentRoute: typeof PosRoute
     }
     '/r/$restaurantSlug': {
       id: '/r/$restaurantSlug'
@@ -553,6 +1070,20 @@ declare module '@tanstack/react-router' {
       fullPath: '/api/v1/$'
       preLoaderRoute: typeof ApiV1SplatRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/dashboard/branches/': {
+      id: '/dashboard/branches/'
+      path: '/'
+      fullPath: '/dashboard/branches/'
+      preLoaderRoute: typeof DashboardBranchesIndexRouteImport
+      parentRoute: typeof DashboardBranchesRoute
+    }
+    '/dashboard/branches/$branchId': {
+      id: '/dashboard/branches/$branchId'
+      path: '/$branchId'
+      fullPath: '/dashboard/branches/$branchId'
+      preLoaderRoute: typeof DashboardBranchesBranchIdRouteImport
+      parentRoute: typeof DashboardBranchesRoute
     }
     '/dashboard/categories/': {
       id: '/dashboard/categories/'
@@ -610,6 +1141,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DashboardDiscountsNewRouteImport
       parentRoute: typeof DashboardDiscountsRoute
     }
+    '/dashboard/expenses/': {
+      id: '/dashboard/expenses/'
+      path: '/'
+      fullPath: '/dashboard/expenses/'
+      preLoaderRoute: typeof DashboardExpensesIndexRouteImport
+      parentRoute: typeof DashboardExpensesRoute
+    }
+    '/dashboard/expenses/$expenseId': {
+      id: '/dashboard/expenses/$expenseId'
+      path: '/$expenseId'
+      fullPath: '/dashboard/expenses/$expenseId'
+      preLoaderRoute: typeof DashboardExpensesExpenseIdRouteImport
+      parentRoute: typeof DashboardExpensesRoute
+    }
+    '/dashboard/expenses/new': {
+      id: '/dashboard/expenses/new'
+      path: '/new'
+      fullPath: '/dashboard/expenses/new'
+      preLoaderRoute: typeof DashboardExpensesNewRouteImport
+      parentRoute: typeof DashboardExpensesRoute
+    }
     '/dashboard/items/': {
       id: '/dashboard/items/'
       path: '/'
@@ -623,6 +1175,62 @@ declare module '@tanstack/react-router' {
       fullPath: '/dashboard/items/$itemSlug'
       preLoaderRoute: typeof DashboardItemsItemSlugRouteImport
       parentRoute: typeof DashboardItemsRoute
+    }
+    '/dashboard/orders/': {
+      id: '/dashboard/orders/'
+      path: '/'
+      fullPath: '/dashboard/orders/'
+      preLoaderRoute: typeof DashboardOrdersIndexRouteImport
+      parentRoute: typeof DashboardOrdersRoute
+    }
+    '/dashboard/orders/$orderId': {
+      id: '/dashboard/orders/$orderId'
+      path: '/$orderId'
+      fullPath: '/dashboard/orders/$orderId'
+      preLoaderRoute: typeof DashboardOrdersOrderIdRouteImport
+      parentRoute: typeof DashboardOrdersRoute
+    }
+    '/dashboard/pos-sessions/': {
+      id: '/dashboard/pos-sessions/'
+      path: '/'
+      fullPath: '/dashboard/pos-sessions/'
+      preLoaderRoute: typeof DashboardPosSessionsIndexRouteImport
+      parentRoute: typeof DashboardPosSessionsRoute
+    }
+    '/dashboard/pos-sessions/$sessionId': {
+      id: '/dashboard/pos-sessions/$sessionId'
+      path: '/$sessionId'
+      fullPath: '/dashboard/pos-sessions/$sessionId'
+      preLoaderRoute: typeof DashboardPosSessionsSessionIdRouteImport
+      parentRoute: typeof DashboardPosSessionsRoute
+    }
+    '/dashboard/settings_/display-links': {
+      id: '/dashboard/settings_/display-links'
+      path: '/settings/display-links'
+      fullPath: '/dashboard/settings/display-links'
+      preLoaderRoute: typeof DashboardSettingsDisplayLinksRouteImport
+      parentRoute: typeof DashboardRoute
+    }
+    '/dashboard/settings_/loyalty': {
+      id: '/dashboard/settings_/loyalty'
+      path: '/settings/loyalty'
+      fullPath: '/dashboard/settings/loyalty'
+      preLoaderRoute: typeof DashboardSettingsLoyaltyRouteImport
+      parentRoute: typeof DashboardRoute
+    }
+    '/dashboard/settings_/payments': {
+      id: '/dashboard/settings_/payments'
+      path: '/settings/payments'
+      fullPath: '/dashboard/settings/payments'
+      preLoaderRoute: typeof DashboardSettingsPaymentsRouteImport
+      parentRoute: typeof DashboardRoute
+    }
+    '/dashboard/settings_/support': {
+      id: '/dashboard/settings_/support'
+      path: '/settings/support'
+      fullPath: '/dashboard/settings/support'
+      preLoaderRoute: typeof DashboardSettingsSupportRouteImport
+      parentRoute: typeof DashboardRoute
     }
     '/dashboard/staff/': {
       id: '/dashboard/staff/'
@@ -652,6 +1260,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof RRestaurantSlugIndexRouteImport
       parentRoute: typeof RRestaurantSlugRoute
     }
+    '/r/$restaurantSlug/account': {
+      id: '/r/$restaurantSlug/account'
+      path: '/account'
+      fullPath: '/r/$restaurantSlug/account'
+      preLoaderRoute: typeof RRestaurantSlugAccountRouteImport
+      parentRoute: typeof RRestaurantSlugRoute
+    }
     '/r/$restaurantSlug/menu': {
       id: '/r/$restaurantSlug/menu'
       path: '/menu'
@@ -661,6 +1276,19 @@ declare module '@tanstack/react-router' {
     }
   }
 }
+
+interface DashboardBranchesRouteChildren {
+  DashboardBranchesBranchIdRoute: typeof DashboardBranchesBranchIdRoute
+  DashboardBranchesIndexRoute: typeof DashboardBranchesIndexRoute
+}
+
+const DashboardBranchesRouteChildren: DashboardBranchesRouteChildren = {
+  DashboardBranchesBranchIdRoute: DashboardBranchesBranchIdRoute,
+  DashboardBranchesIndexRoute: DashboardBranchesIndexRoute,
+}
+
+const DashboardBranchesRouteWithChildren =
+  DashboardBranchesRoute._addFileChildren(DashboardBranchesRouteChildren)
 
 interface DashboardCategoriesRouteChildren {
   DashboardCategoriesCategorySlugRoute: typeof DashboardCategoriesCategorySlugRoute
@@ -705,6 +1333,21 @@ const DashboardDiscountsRouteChildren: DashboardDiscountsRouteChildren = {
 const DashboardDiscountsRouteWithChildren =
   DashboardDiscountsRoute._addFileChildren(DashboardDiscountsRouteChildren)
 
+interface DashboardExpensesRouteChildren {
+  DashboardExpensesExpenseIdRoute: typeof DashboardExpensesExpenseIdRoute
+  DashboardExpensesNewRoute: typeof DashboardExpensesNewRoute
+  DashboardExpensesIndexRoute: typeof DashboardExpensesIndexRoute
+}
+
+const DashboardExpensesRouteChildren: DashboardExpensesRouteChildren = {
+  DashboardExpensesExpenseIdRoute: DashboardExpensesExpenseIdRoute,
+  DashboardExpensesNewRoute: DashboardExpensesNewRoute,
+  DashboardExpensesIndexRoute: DashboardExpensesIndexRoute,
+}
+
+const DashboardExpensesRouteWithChildren =
+  DashboardExpensesRoute._addFileChildren(DashboardExpensesRouteChildren)
+
 interface DashboardItemsRouteChildren {
   DashboardItemsItemSlugRoute: typeof DashboardItemsItemSlugRoute
   DashboardItemsIndexRoute: typeof DashboardItemsIndexRoute
@@ -718,6 +1361,33 @@ const DashboardItemsRouteChildren: DashboardItemsRouteChildren = {
 const DashboardItemsRouteWithChildren = DashboardItemsRoute._addFileChildren(
   DashboardItemsRouteChildren,
 )
+
+interface DashboardOrdersRouteChildren {
+  DashboardOrdersOrderIdRoute: typeof DashboardOrdersOrderIdRoute
+  DashboardOrdersIndexRoute: typeof DashboardOrdersIndexRoute
+}
+
+const DashboardOrdersRouteChildren: DashboardOrdersRouteChildren = {
+  DashboardOrdersOrderIdRoute: DashboardOrdersOrderIdRoute,
+  DashboardOrdersIndexRoute: DashboardOrdersIndexRoute,
+}
+
+const DashboardOrdersRouteWithChildren = DashboardOrdersRoute._addFileChildren(
+  DashboardOrdersRouteChildren,
+)
+
+interface DashboardPosSessionsRouteChildren {
+  DashboardPosSessionsSessionIdRoute: typeof DashboardPosSessionsSessionIdRoute
+  DashboardPosSessionsIndexRoute: typeof DashboardPosSessionsIndexRoute
+}
+
+const DashboardPosSessionsRouteChildren: DashboardPosSessionsRouteChildren = {
+  DashboardPosSessionsSessionIdRoute: DashboardPosSessionsSessionIdRoute,
+  DashboardPosSessionsIndexRoute: DashboardPosSessionsIndexRoute,
+}
+
+const DashboardPosSessionsRouteWithChildren =
+  DashboardPosSessionsRoute._addFileChildren(DashboardPosSessionsRouteChildren)
 
 interface DashboardStaffRouteChildren {
   DashboardStaffStaffIdRoute: typeof DashboardStaffStaffIdRoute
@@ -736,37 +1406,73 @@ const DashboardStaffRouteWithChildren = DashboardStaffRoute._addFileChildren(
 )
 
 interface DashboardRouteChildren {
+  DashboardAuditLogRoute: typeof DashboardAuditLogRoute
+  DashboardBranchesRoute: typeof DashboardBranchesRouteWithChildren
   DashboardCategoriesRoute: typeof DashboardCategoriesRouteWithChildren
   DashboardCustomersRoute: typeof DashboardCustomersRouteWithChildren
   DashboardDiscountsRoute: typeof DashboardDiscountsRouteWithChildren
+  DashboardExpensesRoute: typeof DashboardExpensesRouteWithChildren
   DashboardItemsRoute: typeof DashboardItemsRouteWithChildren
+  DashboardNotificationsRoute: typeof DashboardNotificationsRoute
+  DashboardOrdersRoute: typeof DashboardOrdersRouteWithChildren
+  DashboardPosSessionsRoute: typeof DashboardPosSessionsRouteWithChildren
   DashboardProfileRoute: typeof DashboardProfileRoute
+  DashboardReportsRoute: typeof DashboardReportsRoute
   DashboardSettingsRoute: typeof DashboardSettingsRoute
   DashboardStaffRoute: typeof DashboardStaffRouteWithChildren
   DashboardIndexRoute: typeof DashboardIndexRoute
+  DashboardSettingsDisplayLinksRoute: typeof DashboardSettingsDisplayLinksRoute
+  DashboardSettingsLoyaltyRoute: typeof DashboardSettingsLoyaltyRoute
+  DashboardSettingsPaymentsRoute: typeof DashboardSettingsPaymentsRoute
+  DashboardSettingsSupportRoute: typeof DashboardSettingsSupportRoute
 }
 
 const DashboardRouteChildren: DashboardRouteChildren = {
+  DashboardAuditLogRoute: DashboardAuditLogRoute,
+  DashboardBranchesRoute: DashboardBranchesRouteWithChildren,
   DashboardCategoriesRoute: DashboardCategoriesRouteWithChildren,
   DashboardCustomersRoute: DashboardCustomersRouteWithChildren,
   DashboardDiscountsRoute: DashboardDiscountsRouteWithChildren,
+  DashboardExpensesRoute: DashboardExpensesRouteWithChildren,
   DashboardItemsRoute: DashboardItemsRouteWithChildren,
+  DashboardNotificationsRoute: DashboardNotificationsRoute,
+  DashboardOrdersRoute: DashboardOrdersRouteWithChildren,
+  DashboardPosSessionsRoute: DashboardPosSessionsRouteWithChildren,
   DashboardProfileRoute: DashboardProfileRoute,
+  DashboardReportsRoute: DashboardReportsRoute,
   DashboardSettingsRoute: DashboardSettingsRoute,
   DashboardStaffRoute: DashboardStaffRouteWithChildren,
   DashboardIndexRoute: DashboardIndexRoute,
+  DashboardSettingsDisplayLinksRoute: DashboardSettingsDisplayLinksRoute,
+  DashboardSettingsLoyaltyRoute: DashboardSettingsLoyaltyRoute,
+  DashboardSettingsPaymentsRoute: DashboardSettingsPaymentsRoute,
+  DashboardSettingsSupportRoute: DashboardSettingsSupportRoute,
 }
 
 const DashboardRouteWithChildren = DashboardRoute._addFileChildren(
   DashboardRouteChildren,
 )
 
+interface PosRouteChildren {
+  PosSessionIdRoute: typeof PosSessionIdRoute
+  PosIndexRoute: typeof PosIndexRoute
+}
+
+const PosRouteChildren: PosRouteChildren = {
+  PosSessionIdRoute: PosSessionIdRoute,
+  PosIndexRoute: PosIndexRoute,
+}
+
+const PosRouteWithChildren = PosRoute._addFileChildren(PosRouteChildren)
+
 interface RRestaurantSlugRouteChildren {
+  RRestaurantSlugAccountRoute: typeof RRestaurantSlugAccountRoute
   RRestaurantSlugMenuRoute: typeof RRestaurantSlugMenuRoute
   RRestaurantSlugIndexRoute: typeof RRestaurantSlugIndexRoute
 }
 
 const RRestaurantSlugRouteChildren: RRestaurantSlugRouteChildren = {
+  RRestaurantSlugAccountRoute: RRestaurantSlugAccountRoute,
   RRestaurantSlugMenuRoute: RRestaurantSlugMenuRoute,
   RRestaurantSlugIndexRoute: RRestaurantSlugIndexRoute,
 }
@@ -778,10 +1484,19 @@ const RRestaurantSlugRouteWithChildren = RRestaurantSlugRoute._addFileChildren(
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   DashboardRoute: DashboardRouteWithChildren,
+  KitchenRoute: KitchenRoute,
   LoginRoute: LoginRoute,
-  MenuRoute: MenuRoute,
+  PosRoute: PosRouteWithChildren,
+  PrivacyRoute: PrivacyRoute,
+  RobotsDottxtRoute: RobotsDottxtRoute,
+  SelectBranchRoute: SelectBranchRoute,
+  SitemapDotxmlRoute: SitemapDotxmlRoute,
+  TermsRoute: TermsRoute,
   ApiUploadRoute: ApiUploadRoute,
+  DashboardSetupRoute: DashboardSetupRoute,
+  DisplayTokenRoute: DisplayTokenRoute,
   RRestaurantSlugRoute: RRestaurantSlugRouteWithChildren,
+  OldIndexRoute: OldIndexRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiImagesSplatRoute: ApiImagesSplatRoute,
   ApiRpcSplatRoute: ApiRpcSplatRoute,

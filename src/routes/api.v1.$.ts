@@ -1,31 +1,31 @@
-import "#/polyfill";
+import '#/polyfill';
 
-import { OpenAPIHandler } from "@orpc/openapi/fetch";
-import { OpenAPIReferencePlugin } from "@orpc/openapi/plugins";
-import { ZodToJsonSchemaConverter } from "@orpc/zod/zod4";
-import { createFileRoute } from "@tanstack/react-router";
-import { publicApiRouter } from "#/orpc/router/public-api";
+import { OpenAPIHandler } from '@orpc/openapi/fetch';
+import { OpenAPIReferencePlugin } from '@orpc/openapi/plugins';
+import { ZodToJsonSchemaConverter } from '@orpc/zod/zod4';
+import { createFileRoute } from '@tanstack/react-router';
+import { publicApiRouter } from '#/orpc/router/public-api';
 
 const handler = new OpenAPIHandler(publicApiRouter, {
 	plugins: [
 		new OpenAPIReferencePlugin({
-			docsPath: "/docs",
-			specPath: "/openapi.json",
+			docsPath: '/docs',
+			specPath: '/openapi.json',
 			schemaConverters: [new ZodToJsonSchemaConverter()],
 			specGenerateOptions: {
 				info: {
-					title: "Jiko Restaurant API",
-					version: "1.0.0",
-					description: "Manage restaurant data using a scoped API key.",
+					title: 'Jiko Restaurant API',
+					version: '1.0.0',
+					description: 'Manage restaurant data using a scoped API key.',
 				},
 				security: [{ apiKey: [] }],
 				components: {
 					securitySchemes: {
 						apiKey: {
-							type: "apiKey",
-							in: "header",
-							name: "x-api-key",
-							description: "A scoped key created in Restaurant settings.",
+							type: 'apiKey',
+							in: 'header',
+							name: 'x-api-key',
+							description: 'A scoped key created in Restaurant settings.',
 						},
 					},
 				},
@@ -36,14 +36,14 @@ const handler = new OpenAPIHandler(publicApiRouter, {
 
 async function handle({ request }: { request: Request }) {
 	const { response } = await handler.handle(request, {
-		prefix: "/api/v1",
+		prefix: '/api/v1',
 		context: { headers: request.headers },
 	});
 
-	return response ?? new Response("Not Found", { status: 404 });
+	return response ?? new Response('Not Found', { status: 404 });
 }
 
-export const Route = createFileRoute("/api/v1/$")({
+export const Route = createFileRoute('/api/v1/$')({
 	server: {
 		handlers: {
 			HEAD: handle,

@@ -4,3 +4,4 @@ allowBuilds:
   sharp: true
   workerd: true
   better-sqlite3: true
+  core-js: false

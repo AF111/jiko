@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type { LocalizedText } from '#/lib/localized-text';
 import { m } from '#/paraglide/messages';
 import { getLocale } from '#/paraglide/runtime';
@@ -10,6 +10,10 @@ export function LocalizedTextField({
 	multiline = false,
 	maxLength,
 	englishRequired = true,
+	id,
+	error,
+	hint,
+	onBlur,
 }: {
 	label: string;
 	value: LocalizedText;
@@ -17,11 +21,30 @@ export function LocalizedTextField({
 	multiline?: boolean;
 	maxLength?: number;
 	englishRequired?: boolean;
+	id?: string;
+	error?: string | null;
+	hint?: string;
+	onBlur?: () => void;
 }) {
+	const generatedId = useId();
 	const [locale, setLocale] = useState<'en' | 'so'>(() =>
 		getLocale() === 'so' ? 'so' : 'en',
 	);
 	const currentValue = locale === 'en' ? value.en : (value.so ?? '');
+	const controlId = `${id ?? `localized-${generatedId}`}-${locale}`;
+	const feedbackId = `${id ?? `localized-${generatedId}`}-feedback`;
+	const feedback =
+		error ||
+		hint ||
+		(locale === 'en'
+			? englishRequired
+				? m.english_required()
+				: m.english_optional()
+			: m.translation_fallback_hint());
+
+	useEffect(() => {
+		if (error && englishRequired && !value.en.trim()) setLocale('en');
+	}, [englishRequired, error, value.en]);
 
 	const update = (nextValue: string) => {
 		if (locale === 'en') {
@@ -35,23 +58,25 @@ export function LocalizedTextField({
 		onChange({ en: value.en });
 	};
 
-	const controlClass =
-		'mt-2 w-full rounded-lg border border-neutral-200 bg-white px-3 text-sm outline-none transition focus:border-brand focus:ring-3 focus:ring-brand/10';
-
 	return (
 		<div>
 			<div className="flex items-center justify-between gap-3">
-				<p className="text-sm font-semibold text-[#26322b]">{label}</p>
-				<div className="flex rounded-lg bg-neutral-100 p-0.5">
+				<label
+					htmlFor={controlId}
+					className="text-sm font-semibold text-foreground"
+				>
+					{label}
+				</label>
+				<div className="flex rounded-ui border border-ui-border bg-surface-muted p-1">
 					{(['en', 'so'] as const).map((option) => (
 						<button
 							key={option}
 							type="button"
 							onClick={() => setLocale(option)}
-							className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition ${
+							className={`min-h-6 rounded-ui px-2 text-xs font-bold transition ${
 								locale === option
-									? 'bg-white text-neutral-900 shadow-sm'
-									: 'text-neutral-400 hover:text-neutral-700'
+									? 'bg-surface text-foreground shadow-sm'
+									: 'text-muted hover:text-foreground'
 							}`}
 						>
 							{option === 'en' ? 'EN' : 'SO'}
@@ -62,9 +87,14 @@ export function LocalizedTextField({
 			{multiline ? (
 				<textarea
 					rows={4}
+					id={controlId}
+					name={id}
 					maxLength={maxLength}
 					value={currentValue}
+					onBlur={onBlur}
 					onChange={(event) => update(event.target.value)}
+					aria-invalid={Boolean(error)}
+					aria-describedby={feedbackId}
 					placeholder={
 						locale === 'en'
 							? englishRequired
@@ -72,13 +102,18 @@ export function LocalizedTextField({
 								: m.english_optional()
 							: m.somali_optional()
 					}
-					className={`${controlClass} py-3`}
+					className="ui-control mt-2 min-h-24 resize-y py-3"
 				/>
 			) : (
 				<input
+					id={controlId}
+					name={id}
 					maxLength={maxLength}
 					value={currentValue}
+					onBlur={onBlur}
 					onChange={(event) => update(event.target.value)}
+					aria-invalid={Boolean(error)}
+					aria-describedby={feedbackId}
 					placeholder={
 						locale === 'en'
 							? englishRequired
@@ -86,15 +121,18 @@ export function LocalizedTextField({
 								: m.english_optional()
 							: m.somali_optional()
 					}
-					className={`${controlClass} h-11`}
+					className="ui-control mt-2"
 				/>
 			)}
-			<p className="mt-1.5 text-xs text-neutral-400">
-				{locale === 'en'
-					? englishRequired
-						? m.english_required()
-						: m.english_optional()
-					: m.translation_fallback_hint()}
+			<p
+				id={feedbackId}
+				role={error ? 'alert' : undefined}
+				aria-live={error ? 'polite' : undefined}
+				data-error={Boolean(error)}
+				className="ui-field-feedback"
+				title={feedback}
+			>
+				{feedback}
 			</p>
 		</div>
 	);

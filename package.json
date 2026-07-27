@@ -6,6 +6,7 @@
   "imports": {
     "#/*": "./src/*"
   },
+  "main": "src/server.ts",
   "scripts": {
     "dev": "vite dev --port 3000",
     "gen:routes": "tsr generate",
@@ -43,6 +44,8 @@
     "@orpc/server": "^1.13.6",
     "@orpc/tanstack-query": "^1.13.6",
     "@orpc/zod": "^1.13.6",
+    "@sentry/cloudflare": "^10.68.0",
+    "@sentry/tanstackstart-react": "^10.68.0",
     "@sindresorhus/slugify": "^3.0.0",
     "@t3-oss/env-core": "^0.13.10",
     "@tailwindcss/vite": "^4.3.3",
@@ -80,6 +83,7 @@
     "@biomejs/biome": "2.4.5",
     "@cloudflare/vite-plugin": "^1.26.0",
     "@inlang/paraglide-js": "^2.13.1",
+    "@sentry/vite-plugin": "^5.4.0",
     "@tanstack/devtools-vite": "latest",
     "@tanstack/router-cli": "^1.132.0",
     "@types/better-sqlite3": "^7.6.0",

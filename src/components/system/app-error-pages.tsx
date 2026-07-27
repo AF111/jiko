@@ -12,6 +12,7 @@ import {
 import { useEffect, useState } from 'react';
 import { Toaster } from 'sonner';
 import { m } from '#/paraglide/messages';
+import * as Sentry from '@sentry/tanstackstart-react';
 
 function ErrorPageShell({
 	code,
@@ -87,6 +88,10 @@ export function AppErrorPage({ error, reset }: ErrorComponentProps) {
 			setRetrying(false);
 		}
 	};
+
+	useEffect(() => {
+		Sentry.captureException(error);
+	}, [error]);
 
 	return (
 		<ErrorPageShell

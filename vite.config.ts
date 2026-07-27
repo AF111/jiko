@@ -7,6 +7,8 @@ import { devtools } from '@tanstack/devtools-vite';
 import { tanstackStart } from '@tanstack/react-start/plugin/vite';
 import viteReact from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
+import { sentryTanstackStart } from '@sentry/tanstackstart-react/vite';
+import { sentryVitePlugin } from '@sentry/vite-plugin';
 
 const packageJson = JSON.parse(
 	readFileSync(new URL('./package.json', import.meta.url), 'utf8'),
@@ -43,9 +45,13 @@ const config = defineConfig(({ mode }) => {
 
 	return {
 		define: {
+			__APP_ENV__: JSON.stringify(environment),
 			__APP_VERSION__: JSON.stringify(packageJson.version),
 			__GIT_SHORT_HASH__: JSON.stringify(gitShortHash()),
 			__BUILD_ENVIRONMENT__: JSON.stringify(environment),
+		},
+		build: {
+			sourcemap: 'hidden',
 		},
 		resolve: { tsconfigPaths: true },
 		plugins: [
@@ -53,7 +59,7 @@ const config = defineConfig(({ mode }) => {
 			paraglideVitePlugin({
 				project: './project.inlang',
 				outdir: './src/paraglide',
-				strategy: ['cookie', 'baseLocale'],
+				strategy: ['cookie', 'preferredLanguage', 'baseLocale'],
 				cookieName: 'jiko-language',
 				cookieDomain:
 					environment === 'development'
@@ -65,7 +71,26 @@ const config = defineConfig(({ mode }) => {
 			cloudflare({ viteEnvironment: { name: 'ssr' } }),
 			tailwindcss(),
 			tanstackStart(),
+			sentryTanstackStart({
+				org: 'crx-mb',
+				project: 'jiko',
+				authToken: process.env.SENTRY_AUTH_TOKEN,
+			}),
 			viteReact(),
+			sentryVitePlugin({
+				authToken: process.env.SENTRY_AUTH_TOKEN,
+				org: 'crx-mb',
+				project: 'fikrad-web',
+				sourcemaps: {
+					// As you're enabling client source maps, you probably want to delete them after they're uploaded to Sentry.
+					// Set the appropriate glob pattern for your output folder - some glob examples below:
+					// filesToDeleteAfterUpload: [
+					// 	'./**/*.map',
+					// 	'.*/**/public/**/*.map',
+					// 	'./dist/**/client/**/*.map',
+					// ],
+				},
+			}),
 		],
 	};
 });

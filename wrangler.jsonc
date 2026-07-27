@@ -5,7 +5,7 @@
 	"compatibility_flags": [
 		"nodejs_compat"
 	],
-	"main": "./src/server.ts",
+	 "main": "src/server.ts",
 	"d1_databases": [
 		{
 			"binding": "DB",
@@ -26,21 +26,13 @@
 			"allowed_sender_addresses": [
 				"no-reply@email.jiko.so"
 			]
-		},
-		{
-			"name": "CONTACT_EMAIL",
-			"destination_address": "contact@jiko.so",
-			"allowed_sender_addresses": [
-				"no-reply@email.jiko.so"
-			]
 		}
 	],
 	"vars": {
 		"APP_ENV": "production",
 		"EMAIL_FROM": "no-reply@email.jiko.so",
 		"R2_PUBLIC_URL": "https://cdn.jiko.so",
-		"TURNSTILE_SITE_KEY": "0x4AAAAAAD_QdXgZLzjVgJjd",
-		"xCUSTOMER_AUTH_SECRET": "rfgmctTksLUtqPn0uF6u4wymkaXPp3tDTdaZNW7Mjd"
+		"TURNSTILE_SITE_KEY": "0x4AAAAAAD_QdXgZLzjVgJjd"
 	},
 	"secrets": {
 		"required": [
@@ -79,13 +71,6 @@
 					"allowed_sender_addresses": [
 						"no-reply@email.jiko.so"
 					]
-				},
-				{
-					"name": "CONTACT_EMAIL",
-					"destination_address": "contact@jiko.so",
-					"allowed_sender_addresses": [
-						"no-reply@email.jiko.so"
-					]
 				}
 			],
 			"vars": {
@@ -93,7 +78,8 @@
 				"EMAIL_FROM": "no-reply@email.jiko.so",
 				"BETTER_AUTH_URL": "https://staging.jiko.so",
 				"R2_PUBLIC_URL": "https://staging.jiko.so/api/images",
-				"STAGING_ACCESS_KEY": "marduufjaad"
+				"STAGING_ACCESS_KEY": "marduufjaad",
+				"TURNSTILE_SITE_KEY": "0x4AAAAAAD_QdXgZLzjVgJjd"
 			},
 			"secrets": {
 				"required": [

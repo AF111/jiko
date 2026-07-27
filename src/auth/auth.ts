@@ -7,13 +7,14 @@ import {
 	createAuthMiddleware,
 	getSessionFromCtx,
 } from 'better-auth/api';
-import { emailOTP } from 'better-auth/plugins';
+import { captcha, emailOTP } from 'better-auth/plugins';
 import { tanstackStartCookies } from 'better-auth/tanstack-start';
 import { and, eq, isNull } from 'drizzle-orm';
 import { ulid } from 'ulidx';
 import { db } from '#/db';
 import { users } from '#/db/auth-schema';
 import { restaurantMembers, restaurants } from '#/db/schema';
+import { turnstileSecretKey } from '#/lib/turnstile.server';
 
 async function isCashierOnlyUser(email: string) {
 	const user = await db.query.users.findFirst({
@@ -124,6 +125,12 @@ export const auth = betterAuth({
 		}),
 	},
 	plugins: [
+		captcha({
+			provider: 'cloudflare-turnstile',
+			secretKey: turnstileSecretKey(),
+			endpoints: ['/email-otp/send-verification-otp'],
+			expectedAction: 'login_otp',
+		}),
 		apiKey({
 			configId: 'restaurant-api',
 			references: 'user',
@@ -148,10 +155,10 @@ export const auth = betterAuth({
 			async sendVerificationOTP({ email, otp }) {
 				if (await isCashierOnlyUser(email)) return;
 				try {
-					await env.AUTH_EMAIL.send({
+					await env.EMAIL.send({
 						from: {
 							name: 'Jiko',
-							email: env.AUTH_EMAIL_FROM,
+							email: env.EMAIL_FROM,
 						},
 						to: email,
 						subject: `${otp} is your Jiko login code`,

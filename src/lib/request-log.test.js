@@ -15,11 +15,11 @@ describe('request log paths', () => {
 		assert.equal(safeRequestLogPath('/dashboard/orders'), '/dashboard/orders');
 	});
 
-	it('allows RPC traffic only over POST', () => {
+	it('allows RPC traffic over its configured safe methods', () => {
 		assert.equal(isRpcRequestPath('/api/rpc/order/list'), true);
 		assert.equal(isRpcRequestPath('/api/v1/orders'), false);
 		assert.equal(isAllowedRpcMethod('/api/rpc/order/list', 'POST'), true);
-		assert.equal(isAllowedRpcMethod('/api/rpc/order/list', 'GET'), false);
+		assert.equal(isAllowedRpcMethod('/api/rpc/order/list', 'GET'), true);
 		assert.equal(isAllowedRpcMethod('/api/rpc/order/list', 'DELETE'), false);
 		assert.equal(isAllowedRpcMethod('/api/v1/orders', 'GET'), true);
 	});

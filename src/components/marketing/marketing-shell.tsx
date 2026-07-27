@@ -38,6 +38,9 @@ export function MarketingFooter() {
 					<p className="mt-1">{m.footer_mission()}</p>
 				</div>
 				<div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+					<Link to="/contact" className="font-semibold hover:text-foreground">
+						{m.contact()}
+					</Link>
 					<Link to="/privacy" className="font-semibold hover:text-foreground">
 						{m.privacy()}
 					</Link>

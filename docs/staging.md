@@ -51,11 +51,13 @@ secret:
 ```bash
 pnpm exec wrangler secret put BETTER_AUTH_SECRET --env staging
 pnpm exec wrangler secret put CUSTOMER_AUTH_SECRET --env staging
+pnpm exec wrangler secret put TURNSTILE_SITE_KEY --env staging
+pnpm exec wrangler secret put TURNSTILE_SECRET_KEY --env staging
 ```
 
 If this environment was deployed before the Cloudflare Email migration, remove
 the obsolete Resend secret and the duplicate secret-form sender value. The
-sender remains configured as the non-secret `AUTH_EMAIL_FROM` Wrangler
+sender remains configured as the non-secret `EMAIL_FROM` Wrangler
 variable:
 
 ```bash
@@ -63,14 +65,21 @@ pnpm exec wrangler secret delete RESEND_API_KEY --env staging
 pnpm exec wrangler secret delete AUTH_EMAIL_FROM --env staging
 ```
 
-Staff login email uses the Cloudflare Email Service `AUTH_EMAIL` binding.
+Staff login email uses the Cloudflare Email Service `EMAIL` binding.
 Onboard `jiko.so` in Email Service, publish the required SPF/DKIM records, and
-authorize `login@jiko.so` before deploying staging. The sender is a non-secret
-Wrangler variable and the binding is restricted to that address. Do not enable
-the binding's `remote` option for routine local development because it sends
-real messages. Arbitrary staff recipients require Cloudflare Email Sending on a
-Workers Paid plan; Email Routing by itself is limited to verified destination
-addresses.
+authorize `no-reply@email.jiko.so` before deploying staging. The sender is a
+non-secret Wrangler variable and the binding is restricted to that address.
+The separate `CONTACT_EMAIL` binding is additionally restricted to
+`contact@jiko.so`, and contact submissions set the visitor's address only as
+`Reply-To`. Do not enable either binding's `remote` option for routine local
+development because it sends real messages. Arbitrary staff recipients require
+Cloudflare Email Sending on a Workers Paid plan; Email Routing by itself is
+limited to verified destination addresses.
+
+Create a Turnstile widget for `staging.jiko.so`, then store its public site key
+and private secret with the commands above. Login OTP requests and contact form
+submissions fail closed if Turnstile is unavailable or not configured. Local
+development falls back to Cloudflare's official always-pass test key pair.
 
 Never commit secret values to `wrangler.jsonc` or an environment file.
 `CUSTOMER_AUTH_SECRET` signs customer OTP challenges independently from staff
@@ -141,7 +150,8 @@ After deployment, verify:
 1. `https://staging.jiko.so` serves the staging build and reports the
    `staging` environment in release diagnostics.
 2. Email-code authentication uses the staging Better Auth secret and callback
-   URL, and Cloudflare Email Service delivers from `login@jiko.so`.
+   URL, requires a valid Turnstile token, and Cloudflare Email Service delivers
+   from `no-reply@email.jiko.so`.
 3. A staging write appears in `jiko-staging-db`, not `jiko_db`.
 4. An uploaded image can be read through
    `https://staging.jiko.so/api/images/...` and is stored in
@@ -151,6 +161,8 @@ After deployment, verify:
    customer session, and never writes to production.
 7. EVC Plus and eDahab payment instructions use the restaurant's staging
    payment settings and never expose another restaurant's wallet configuration.
+8. The contact form rejects missing/replayed Turnstile tokens and sends to
+   `contact@jiko.so` with the visitor's address as `Reply-To`.
 
 Cloudflare references:
 
@@ -161,3 +173,5 @@ Cloudflare references:
 - [R2 Wrangler commands](https://developers.cloudflare.com/r2/reference/wrangler-commands/)
 - [Cloudflare Email Service Workers API](https://developers.cloudflare.com/email-service/api/send-emails/workers-api/)
 - [Cloudflare email send bindings](https://developers.cloudflare.com/email-service/configuration/send-bindings/)
+- [Cloudflare Turnstile server validation](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/)
+- [Cloudflare Turnstile testing keys](https://developers.cloudflare.com/turnstile/troubleshooting/testing/)

@@ -17,11 +17,9 @@ export const getRequestPresentation = createServerFn({
 }).handler(() => {
 	const request = getRequest() as CloudflareRequest;
 	const cookies = getCookies(request);
-	console.log({ cookies });
+
 	let theme = cookies[THEME_STORAGE_KEY] || 'system';
 	let language = cookies[LANGUAGE_STORAGE_KEY] || 'en';
-
-	console.log({ theme });
 
 	if (theme !== 'light' && theme !== 'dark' && theme !== 'system') {
 		theme = 'system';

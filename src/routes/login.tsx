@@ -1,3 +1,4 @@
+import type { TurnstileInstance } from '@marsidev/react-turnstile';
 import {
 	createFileRoute,
 	Link,
@@ -6,10 +7,12 @@ import {
 	useRouter,
 } from '@tanstack/react-router';
 import { ArrowLeft, LoaderCircle, Mail, UtensilsCrossed } from 'lucide-react';
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useRef, useState } from 'react';
 import { authClient } from '#/auth/auth-client';
 import ParaglideLocaleSwitcher from '#/components/locale-switcher';
+import { HumanVerification } from '#/components/system/human-verification';
 import { getSessionUser } from '#/data/restaurants.functions';
+import { getTurnstileConfig } from '#/data/turnstile.functions';
 import { m } from '#/paraglide/messages';
 
 export const Route = createFileRoute('/login')({
@@ -21,6 +24,7 @@ export const Route = createFileRoute('/login')({
 			});
 		}
 	},
+	loader: () => getTurnstileConfig(),
 	pendingMs: 0,
 	pendingMinMs: 200,
 	pendingComponent: LoginLoading,
@@ -41,10 +45,13 @@ function LoginLoading() {
 }
 
 function LoginPage() {
+	const { siteKey } = Route.useLoaderData();
 	const navigate = useNavigate();
 	const router = useRouter();
+	const turnstile = useRef<TurnstileInstance>(null);
 	const [email, setEmail] = useState('');
 	const [code, setCode] = useState('');
+	const [turnstileToken, setTurnstileToken] = useState('');
 	const [step, setStep] = useState<'email' | 'code'>('email');
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState('');
@@ -57,13 +64,24 @@ function LoginPage() {
 
 		try {
 			if (step === 'email') {
+				if (!turnstileToken) {
+					setError(m.human_verification_required());
+					return;
+				}
 				const normalizedEmail = email.trim().toLowerCase();
 				const result = await authClient.emailOtp.sendVerificationOtp({
 					email: normalizedEmail,
 					type: 'sign-in',
+					fetchOptions: {
+						headers: {
+							'x-captcha-response': turnstileToken,
+						},
+					},
 				});
 				if (result.error) {
 					setError(result.error.message ?? m.unable_send_code());
+					setTurnstileToken('');
+					turnstile.current?.reset();
 					return;
 				}
 				setEmail(normalizedEmail);
@@ -83,6 +101,10 @@ function LoginPage() {
 			await router.invalidate({ sync: true });
 			await navigate({ to: '/select-branch', replace: true });
 		} catch (cause) {
+			if (step === 'email') {
+				setTurnstileToken('');
+				turnstile.current?.reset();
+			}
 			setError(
 				cause instanceof Error
 					? cause.message
@@ -119,30 +141,39 @@ function LoginPage() {
 					</p>
 					<form onSubmit={submit} className="mt-7 space-y-4">
 						{step === 'email' ? (
-							<label className="block">
-								<span className="mb-2 block text-sm font-semibold">
-									{m.email_address()}
-								</span>
-								<div className="relative">
-									<Mail
-										className="absolute left-3.5 top-3.5 text-muted"
-										size={18}
-									/>
-									<input
-										type="email"
-										required
-										autoFocus
-										disabled={busy}
-										autoComplete="email"
-										value={email}
-										onChange={(event) => setEmail(event.target.value)}
-										placeholder="you@restaurant.com"
-										aria-invalid={Boolean(error)}
-										aria-describedby="login-error"
-										className="ui-control h-12 pl-11"
-									/>
-								</div>
-							</label>
+							<>
+								<label className="block">
+									<span className="mb-2 block text-sm font-semibold">
+										{m.email_address()}
+									</span>
+									<div className="relative">
+										<Mail
+											className="absolute left-3.5 top-3.5 text-muted"
+											size={18}
+										/>
+										<input
+											type="email"
+											required
+											autoFocus
+											disabled={busy}
+											autoComplete="email"
+											value={email}
+											onChange={(event) => setEmail(event.target.value)}
+											placeholder="you@restaurant.com"
+											aria-invalid={Boolean(error)}
+											aria-describedby="login-error"
+											className="ui-control h-12 pl-11"
+										/>
+									</div>
+								</label>
+								<HumanVerification
+									ref={turnstile}
+									siteKey={siteKey}
+									action="login_otp"
+									onTokenChange={setTurnstileToken}
+									onError={() => setError(m.human_verification_failed())}
+								/>
+							</>
 						) : (
 							<label className="block">
 								<span className="mb-2 block text-sm font-semibold">
@@ -181,7 +212,10 @@ function LoginPage() {
 						<button
 							type="submit"
 							disabled={
-								busy || !email.trim() || (step === 'code' && code.length !== 6)
+								busy ||
+								!email.trim() ||
+								(step === 'email' && !turnstileToken) ||
+								(step === 'code' && code.length !== 6)
 							}
 							className="ui-button ui-button--primary h-12 w-full"
 						>
@@ -199,6 +233,7 @@ function LoginPage() {
 								onClick={() => {
 									setCode('');
 									setError('');
+									setTurnstileToken('');
 									setStep('email');
 								}}
 								className="ui-button ui-button--ghost w-full text-muted"

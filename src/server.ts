@@ -7,7 +7,7 @@ import { release } from '#/lib/release';
 import { isAllowedRpcMethod, safeRequestLogPath } from '#/lib/request-log';
 import { paraglideMiddleware } from '#/paraglide/server';
 
-import { handleStagingAccess, type StagingAccessResult } from './env-access';
+import { handleStagingAccess } from './env-access';
 
 export default createServerEntry({
 	async fetch(request) {
@@ -16,8 +16,10 @@ export default createServerEntry({
 		const apiKeyRequest = url.pathname.startsWith('/api/v1');
 		const rpcRequest = url.pathname.startsWith('/api/rpc');
 		const uploadRequest = url.pathname.startsWith('/api/upload');
+		const imageRequest = url.pathname.startsWith('/api/images');
 
-		const apiRequest = apiKeyRequest || rpcRequest || uploadRequest;
+		const apiRequest =
+			apiKeyRequest || rpcRequest || uploadRequest || imageRequest;
 
 		const stagingAccess = handleStagingAccess(request);
 
@@ -34,6 +36,7 @@ export default createServerEntry({
 				return stagingApiDeniedResponse({
 					apiKeyRequest,
 					rpcRequest,
+					imageRequest,
 				});
 			}
 
@@ -112,16 +115,29 @@ export default createServerEntry({
 	},
 });
 
+const ENDPOINT_NOT_ALLOWED = 'You are not allowed to access this endpoint.';
+
 function stagingApiDeniedResponse({
 	apiKeyRequest,
 	rpcRequest,
+	imageRequest,
 }: {
 	apiKeyRequest: boolean;
 	rpcRequest: boolean;
+	imageRequest: boolean;
 }): Response {
+	if (imageRequest) {
+		return new Response(ENDPOINT_NOT_ALLOWED, {
+			status: 403,
+			headers: {
+				'Cache-Control': 'no-store, private',
+			},
+		});
+	}
+
 	const error = new ORPCError('FORBIDDEN', {
 		status: 403,
-		message: 'Staging access is not allowed for API requests',
+		message: ENDPOINT_NOT_ALLOWED,
 	}).toJSON();
 
 	const body = apiKeyRequest ? error : rpcRequest ? { json: error } : { error };

@@ -1,109 +1,156 @@
 import { env } from 'cloudflare:workers';
+import { parseCookie, stringifySetCookie } from 'cookie';
+
+const ACCESS_QUERY_PARAM = 'ac';
+const DENIED_PATH = '/denied';
 
 const STAGING_COOKIE_NAME = '__Host-staging_access';
 const STAGING_COOKIE_MAX_AGE = 8 * 60 * 60; // 8 hours
 
+const NO_STORE_HEADERS = {
+	'Cache-Control': 'no-store, private',
+	'Referrer-Policy': 'no-referrer',
+	'X-Robots-Tag': 'noindex, nofollow',
+} as const;
+
+export type StagingAccessResult =
+	| { kind: 'continue' }
+	| { kind: 'redirect'; response: Response }
+	| { kind: 'denied'; response: Response }
+	| { kind: 'configuration-error'; response: Response };
+
 /**
- * Does nothing outside staging.
+ * Checks access to the staging environment.
  *
- * In staging:
- * - ?ac=<valid key> sets the cookie and throws a clean redirect.
- * - Without ?ac, requires a valid cookie.
- * - Invalid or missing credentials throw a 403 Response.
+ * This function does not call the TanStack handler. It only decides whether
+ * the caller should continue or return the supplied response.
  */
-export async function handleStagingAccess(request: Request) {
+export function handleStagingAccess(request: Request): StagingAccessResult {
 	if (env.APP_ENV !== 'staging') {
-		return;
+		return { kind: 'continue' };
 	}
 
 	const expectedAccessKey = env.STAGING_ACCESS_KEY;
 
 	if (!expectedAccessKey) {
-		throw new Error(
-			'STAGING_ACCESS_KEY must be configured when APP_ENV is staging',
-		);
+		console.error('STAGING_ACCESS_KEY is missing while APP_ENV is staging');
+
+		return {
+			kind: 'configuration-error',
+			response: new Response('Staging access is not configured', {
+				status: 503,
+				headers: NO_STORE_HEADERS,
+			}),
+		};
 	}
 
 	const url = new URL(request.url);
-	const queryAccessKey = url.searchParams.get('ac');
+	const isDeniedPage = url.pathname === DENIED_PATH;
 
-	if (queryAccessKey !== null) {
-		if (queryAccessKey !== expectedAccessKey) {
-			return forbidden();
+	/*
+	 * getAll() rejects ambiguous URLs such as:
+	 *
+	 *   ?ac=valid&ac=invalid
+	 */
+	const queryAccessKeys = url.searchParams.getAll(ACCESS_QUERY_PARAM);
+	const hasQueryAccessKey = queryAccessKeys.length > 0;
+
+	if (hasQueryAccessKey) {
+		const queryAccessKeyIsValid =
+			queryAccessKeys.length === 1 && queryAccessKeys[0] === expectedAccessKey;
+
+		/*
+		 * Removes every `ac` parameter while retaining all other parameters.
+		 *
+		 * Example:
+		 *   ?page=2&ac=secret&filter=open
+		 * becomes:
+		 *   ?page=2&filter=open
+		 */
+		url.searchParams.delete(ACCESS_QUERY_PARAM);
+
+		if (!queryAccessKeyIsValid) {
+			return {
+				kind: 'denied',
+				response: isDeniedPage ? redirect(url) : redirectToDenied(url),
+			};
 		}
 
-		// Removes only `ac`. All other query parameters remain intact.
-		url.searchParams.delete('ac');
+		if (isDeniedPage) {
+			url.pathname = '/';
+		}
 
-		return new Response(null, {
-			status: 303,
-			headers: {
-				Location: url.toString(),
-				'Set-Cookie': createAccessCookie(expectedAccessKey),
-				'Cache-Control': 'no-store',
-				'Referrer-Policy': 'no-referrer',
-			},
-		});
+		return {
+			kind: 'redirect',
+			response: redirect(url, expectedAccessKey),
+		};
 	}
 
-	const cookieAccessKey = getCookie(
-		request.headers.get('Cookie'),
-		STAGING_COOKIE_NAME,
-	);
+	const cookies = parseCookie(request.headers.get('cookie') ?? '');
 
-	if (cookieAccessKey === null || !(cookieAccessKey !== expectedAccessKey)) {
-		return forbidden();
+	const cookieAccessKey = cookies[STAGING_COOKIE_NAME];
+	const cookieIsValid = cookieAccessKey === expectedAccessKey;
+
+	if (cookieIsValid) {
+		if (isDeniedPage) {
+			url.pathname = '/';
+
+			return {
+				kind: 'redirect',
+				response: redirect(url),
+			};
+		}
+
+		return { kind: 'continue' };
 	}
+
+	/*
+	 * The denied page must remain accessible without the cookie so the React
+	 * route can render.
+	 */
+	if (isDeniedPage) {
+		return { kind: 'continue' };
+	}
+
+	return {
+		kind: 'denied',
+		response: redirectToDenied(url),
+	};
 }
 
-function createAccessCookie(accessKey: string): string {
-	return [
-		`${STAGING_COOKIE_NAME}=${encodeURIComponent(accessKey)}`,
-		'Path=/',
-		`Max-Age=${STAGING_COOKIE_MAX_AGE}`,
-		'HttpOnly',
-		'Secure',
-		'SameSite=Lax',
-	].join('; ');
+function redirectToDenied(currentUrl: URL): Response {
+	const deniedUrl = new URL(currentUrl);
+
+	deniedUrl.pathname = DENIED_PATH;
+	deniedUrl.search = '';
+
+	return redirect(deniedUrl);
 }
 
-function getCookie(cookieHeader: string | null, name: string): string | null {
-	if (!cookieHeader) {
-		return null;
+function redirect(url: URL, accessKey?: string): Response {
+	const headers = new Headers({
+		Location: url.toString(),
+		...NO_STORE_HEADERS,
+	});
+
+	if (accessKey !== undefined) {
+		headers.append('Set-Cookie', createStagingCookie(accessKey));
 	}
 
-	for (const part of cookieHeader.split(';')) {
-		const separatorIndex = part.indexOf('=');
-
-		if (separatorIndex === -1) {
-			continue;
-		}
-
-		const cookieName = part.slice(0, separatorIndex).trim();
-
-		if (cookieName !== name) {
-			continue;
-		}
-
-		const cookieValue = part.slice(separatorIndex + 1).trim();
-
-		try {
-			return decodeURIComponent(cookieValue);
-		} catch {
-			return null;
-		}
-	}
-
-	return null;
-}
-
-function forbidden(): Response {
-	return new Response('/403', {
+	return new Response(null, {
 		status: 303,
-		headers: {
-			Location: '/denied',
-			'Cache-Control': 'no-store',
-			'Referrer-Policy': 'no-referrer',
-		},
+		headers,
+	});
+}
+
+function createStagingCookie(accessKey: string): string {
+	return stringifySetCookie({
+		name: STAGING_COOKIE_NAME,
+		value: accessKey,
+		path: '/',
+		maxAge: STAGING_COOKIE_MAX_AGE,
+		httpOnly: true,
+		secure: true,
+		sameSite: 'lax',
 	});
 }

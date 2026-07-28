@@ -12,7 +12,7 @@ interface __BaseEnv_Env {
 	R2_PUBLIC_URL: "https://staging.jiko.so/api/images" | "https://cdn.jiko.so";
 	STAGING_ACCESS_KEY?: "marduufjaad";
 	BETTER_AUTH_SECRET?: string;
-	CUSTOMER_AUTH_SECRET?: string;
+	APP_SECRET?: string;
 	TURNSTILE_SECRET_KEY?: string;
 	TURNSTILE_SITE_KEY?: string;
 }
@@ -31,7 +31,7 @@ declare namespace Cloudflare {
 		R2_PUBLIC_URL: "https://staging.jiko.so/api/images";
 		STAGING_ACCESS_KEY: "marduufjaad";
 		BETTER_AUTH_SECRET: string;
-		CUSTOMER_AUTH_SECRET: string;
+		APP_SECRET: string;
 		TURNSTILE_SECRET_KEY: string;
 		TURNSTILE_SITE_KEY: string;
 	}
@@ -42,7 +42,7 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 	[Binding in keyof EnvType]: EnvType[Binding] extends string ? EnvType[Binding] : string;
 };
 declare namespace NodeJS {
-	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "APP_ENV" | "EMAIL_FROM" | "BETTER_AUTH_URL" | "R2_PUBLIC_URL" | "STAGING_ACCESS_KEY" | "BETTER_AUTH_SECRET" | "CUSTOMER_AUTH_SECRET" | "TURNSTILE_SECRET_KEY" | "TURNSTILE_SITE_KEY">> {}
+	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "APP_ENV" | "EMAIL_FROM" | "BETTER_AUTH_URL" | "R2_PUBLIC_URL" | "STAGING_ACCESS_KEY" | "BETTER_AUTH_SECRET" | "APP_SECRET" | "TURNSTILE_SECRET_KEY" | "TURNSTILE_SITE_KEY">> {}
 }
 
 // Begin runtime types

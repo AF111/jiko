@@ -5,11 +5,12 @@
 	"compatibility_flags": [
 		"nodejs_compat"
 	],
-	 "main": "src/server.ts",
+	"main": "src/server.ts",
+	"account_id": "aa97fbe4e7efad8cb1806d4bc2a5f594",
 	"d1_databases": [
 		{
 			"binding": "DB",
-			"database_name": "jiko_db",
+			"database_name": "jiko-db",
 			"migrations_dir": "drizzle",
 			"database_id": "2ed870b9-5ecb-41fb-aa0c-50fa3ec66c96"
 		}
@@ -17,7 +18,7 @@
 	"r2_buckets": [
 		{
 			"binding": "JIKO_PUBLIC_BUCKET",
-			"bucket_name": "jiko-menu-images"
+			"bucket_name": "jiko-public" 
 		}
 	],
 	"send_email": [
@@ -29,15 +30,15 @@
 		}
 	],
 	"vars": {
-		"APP_ENV": "production",
+		"APP_ENV": "development",
 		"EMAIL_FROM": "no-reply@email.jiko.so",
-		"R2_PUBLIC_URL": "https://cdn.jiko.so",
+		"R2_PUBLIC_URL": "http://localhost:3000/api/images",
 		"TURNSTILE_SITE_KEY": "0x4AAAAAAD_QdXgZLzjVgJjd"
 	},
 	"secrets": {
 		"required": [
 			"BETTER_AUTH_SECRET",
-			"CUSTOMER_AUTH_SECRET",
+			"APP_SECRET",
 			"TURNSTILE_SECRET_KEY"
 		]
 	},
@@ -48,7 +49,8 @@
 			"routes": [
 				{
 					"pattern": "staging.jiko.so",
-					"custom_domain": true
+					"custom_domain": true,
+					"previews_enabled": false
 				}
 			],
 			"d1_databases": [
@@ -84,13 +86,63 @@
 			"secrets": {
 				"required": [
 					"BETTER_AUTH_SECRET",
-					"CUSTOMER_AUTH_SECRET",
+					"APP_SECRET",
 					"TURNSTILE_SECRET_KEY"
 				]
 			}
+		},
+		"production": {
+			"name": "jiko-production",
+			"workers_dev": false,
+			"routes": [
+				{
+					"pattern": "www.jiko.so",
+					"custom_domain": true,
+					"previews_enabled": false
+				}
+			],
+			"r2_buckets": [
+				{
+					"binding": "JIKO_PUBLIC_BUCKET",
+					"bucket_name": "jiko-public" 
+				}
+			],
+			"d1_databases": [
+				{
+					"binding": "DB",
+					"database_name": "jiko-db",
+					"migrations_dir": "drizzle",
+					"database_id": "6ca528cd-36f2-407c-a688-8b6dd361f96a"
+				}
+			],
+			"send_email": [
+				{
+					"name": "EMAIL",
+					"allowed_sender_addresses": [
+						"no-reply@email.jiko.so"
+					]
+				}
+			],
+			"vars": {
+				"APP_ENV": "development",
+				"BETTER_AUTH_URL": "https://www.jiko.so",
+				"EMAIL_FROM": "no-reply@email.jiko.so",
+				"R2_PUBLIC_URL": "http://localhost:3000/api/images",
+				"TURNSTILE_SITE_KEY": "0x4AAAAAAD_QdXgZLzjVgJjd"
+			},
+			"secrets": {
+				"required": [
+					"BETTER_AUTH_SECRET",
+					"APP_SECRET",
+					"TURNSTILE_SECRET_KEY"
+				]
+			},
 		}
 	},
 	"observability": {
-		"enabled": true
+		"enabled": true,
+		"traces": {
+			"enabled": true
+		}
 	}
 }

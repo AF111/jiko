@@ -1355,5 +1355,6 @@
   ,"contact_error": "Farriinta lama diri karo. Fadlan mar kale isku day."
   ,"human_verification": "Xaqiijinta qofka"
   ,"human_verification_required": "Dhammaystir xaqiijinta qofka si aad u sii waddo."
-  ,"human_verification_failed": "Xaqiijinta qofka way fashilantay. Fadlan mar kale isku day."
+  ,"human_verification_failed": "Xaqiijinta qofka way fashilantay. Fadlan mar kale isku day.",
+  "pre_launch_login_attempt": "Waan ognahay inaad aad u xiisaynayso inaad tijaabiso barnaamijka ;). Jiko, dhawaan aya la daahfuridoona - Ku soo biir liiska sugitaanka si aad u hesho macluumaad!"
 }

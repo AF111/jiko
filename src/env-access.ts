@@ -5,7 +5,7 @@ const ACCESS_QUERY_PARAM = 'ac';
 const DENIED_PATH = '/denied';
 
 const STAGING_COOKIE_NAME = '__Host-staging_access';
-const STAGING_COOKIE_MAX_AGE = 8 * 60 * 60; // 8 hours
+const STAGING_COOKIE_MAX_AGE = 30 * 3 * 24 * 60 * 60; // 3 months
 
 const NO_STORE_HEADERS = {
 	'Cache-Control': 'no-store, private',

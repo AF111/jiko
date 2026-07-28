@@ -1355,5 +1355,6 @@
   ,"contact_error": "Unable to send your message. Please try again."
   ,"human_verification": "Human verification"
   ,"human_verification_required": "Complete the human verification to continue."
-  ,"human_verification_failed": "Human verification failed. Please try again."
+  ,"human_verification_failed": "Human verification failed. Please try again.",
+  "pre_launch_login_attempt": "We know you're eager to try out the platform and so are we ;). Jiko will be launching soon - Join the wait list to be informed!"
 }

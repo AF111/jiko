@@ -10,11 +10,13 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as BlogsRouteImport } from './routes/blogs'
 import { Route as ContactRouteImport } from './routes/contact'
 import { Route as DashboardRouteImport } from './routes/dashboard'
 import { Route as DeniedRouteImport } from './routes/denied'
 import { Route as KitchenRouteImport } from './routes/kitchen'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as NewRouteImport } from './routes/new'
 import { Route as PosRouteImport } from './routes/pos'
 import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as RobotsDottxtRouteImport } from './routes/robots[.]txt'
@@ -40,6 +42,7 @@ import { Route as DashboardStaffRouteImport } from './routes/dashboard.staff'
 import { Route as DashboardSetupRouteImport } from './routes/dashboard_.setup'
 import { Route as DisplayTokenRouteImport } from './routes/display.$token'
 import { Route as OldIndexRouteImport } from './routes/old.index'
+import { Route as OldNewRouteImport } from './routes/old.new'
 import { Route as PosIndexRouteImport } from './routes/pos.index'
 import { Route as PosSessionIdRouteImport } from './routes/pos.$sessionId'
 import { Route as RRestaurantSlugRouteImport } from './routes/r.$restaurantSlug'
@@ -82,6 +85,11 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const BlogsRoute = BlogsRouteImport.update({
+  id: '/blogs',
+  path: '/blogs',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ContactRoute = ContactRouteImport.update({
   id: '/contact',
   path: '/contact',
@@ -105,6 +113,11 @@ const KitchenRoute = KitchenRouteImport.update({
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const NewRoute = NewRouteImport.update({
+  id: '/new',
+  path: '/new',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PosRoute = PosRouteImport.update({
@@ -230,6 +243,11 @@ const DisplayTokenRoute = DisplayTokenRouteImport.update({
 const OldIndexRoute = OldIndexRouteImport.update({
   id: '/old/',
   path: '/old/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OldNewRoute = OldNewRouteImport.update({
+  id: '/old/new',
+  path: '/old/new',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PosIndexRoute = PosIndexRouteImport.update({
@@ -427,11 +445,13 @@ const RRestaurantSlugMenuRoute = RRestaurantSlugMenuRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/blogs': typeof BlogsRoute
   '/contact': typeof ContactRoute
   '/dashboard': typeof DashboardRouteWithChildren
   '/denied': typeof DeniedRoute
   '/kitchen': typeof KitchenRoute
   '/login': typeof LoginRoute
+  '/new': typeof NewRoute
   '/pos': typeof PosRouteWithChildren
   '/privacy': typeof PrivacyRoute
   '/robots.txt': typeof RobotsDottxtRoute
@@ -455,6 +475,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/staff': typeof DashboardStaffRouteWithChildren
   '/dashboard/setup': typeof DashboardSetupRoute
   '/display/$token': typeof DisplayTokenRoute
+  '/old/new': typeof OldNewRoute
   '/pos/$sessionId': typeof PosSessionIdRoute
   '/r/$restaurantSlug': typeof RRestaurantSlugRouteWithChildren
   '/dashboard/': typeof DashboardIndexRoute
@@ -496,10 +517,12 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/blogs': typeof BlogsRoute
   '/contact': typeof ContactRoute
   '/denied': typeof DeniedRoute
   '/kitchen': typeof KitchenRoute
   '/login': typeof LoginRoute
+  '/new': typeof NewRoute
   '/privacy': typeof PrivacyRoute
   '/robots.txt': typeof RobotsDottxtRoute
   '/select-branch': typeof SelectBranchRoute
@@ -513,6 +536,7 @@ export interface FileRoutesByTo {
   '/dashboard/settings': typeof DashboardSettingsRoute
   '/dashboard/setup': typeof DashboardSetupRoute
   '/display/$token': typeof DisplayTokenRoute
+  '/old/new': typeof OldNewRoute
   '/pos/$sessionId': typeof PosSessionIdRoute
   '/dashboard': typeof DashboardIndexRoute
   '/old': typeof OldIndexRoute
@@ -554,11 +578,13 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/blogs': typeof BlogsRoute
   '/contact': typeof ContactRoute
   '/dashboard': typeof DashboardRouteWithChildren
   '/denied': typeof DeniedRoute
   '/kitchen': typeof KitchenRoute
   '/login': typeof LoginRoute
+  '/new': typeof NewRoute
   '/pos': typeof PosRouteWithChildren
   '/privacy': typeof PrivacyRoute
   '/robots.txt': typeof RobotsDottxtRoute
@@ -582,6 +608,7 @@ export interface FileRoutesById {
   '/dashboard/staff': typeof DashboardStaffRouteWithChildren
   '/dashboard_/setup': typeof DashboardSetupRoute
   '/display/$token': typeof DisplayTokenRoute
+  '/old/new': typeof OldNewRoute
   '/pos/$sessionId': typeof PosSessionIdRoute
   '/r/$restaurantSlug': typeof RRestaurantSlugRouteWithChildren
   '/dashboard/': typeof DashboardIndexRoute
@@ -625,11 +652,13 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/blogs'
     | '/contact'
     | '/dashboard'
     | '/denied'
     | '/kitchen'
     | '/login'
+    | '/new'
     | '/pos'
     | '/privacy'
     | '/robots.txt'
@@ -653,6 +682,7 @@ export interface FileRouteTypes {
     | '/dashboard/staff'
     | '/dashboard/setup'
     | '/display/$token'
+    | '/old/new'
     | '/pos/$sessionId'
     | '/r/$restaurantSlug'
     | '/dashboard/'
@@ -694,10 +724,12 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/blogs'
     | '/contact'
     | '/denied'
     | '/kitchen'
     | '/login'
+    | '/new'
     | '/privacy'
     | '/robots.txt'
     | '/select-branch'
@@ -711,6 +743,7 @@ export interface FileRouteTypes {
     | '/dashboard/settings'
     | '/dashboard/setup'
     | '/display/$token'
+    | '/old/new'
     | '/pos/$sessionId'
     | '/dashboard'
     | '/old'
@@ -751,11 +784,13 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/blogs'
     | '/contact'
     | '/dashboard'
     | '/denied'
     | '/kitchen'
     | '/login'
+    | '/new'
     | '/pos'
     | '/privacy'
     | '/robots.txt'
@@ -779,6 +814,7 @@ export interface FileRouteTypes {
     | '/dashboard/staff'
     | '/dashboard_/setup'
     | '/display/$token'
+    | '/old/new'
     | '/pos/$sessionId'
     | '/r/$restaurantSlug'
     | '/dashboard/'
@@ -821,11 +857,13 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  BlogsRoute: typeof BlogsRoute
   ContactRoute: typeof ContactRoute
   DashboardRoute: typeof DashboardRouteWithChildren
   DeniedRoute: typeof DeniedRoute
   KitchenRoute: typeof KitchenRoute
   LoginRoute: typeof LoginRoute
+  NewRoute: typeof NewRoute
   PosRoute: typeof PosRouteWithChildren
   PrivacyRoute: typeof PrivacyRoute
   RobotsDottxtRoute: typeof RobotsDottxtRoute
@@ -835,6 +873,7 @@ export interface RootRouteChildren {
   ApiUploadRoute: typeof ApiUploadRoute
   DashboardSetupRoute: typeof DashboardSetupRoute
   DisplayTokenRoute: typeof DisplayTokenRoute
+  OldNewRoute: typeof OldNewRoute
   RRestaurantSlugRoute: typeof RRestaurantSlugRouteWithChildren
   OldIndexRoute: typeof OldIndexRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
@@ -850,6 +889,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/blogs': {
+      id: '/blogs'
+      path: '/blogs'
+      fullPath: '/blogs'
+      preLoaderRoute: typeof BlogsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/contact': {
@@ -885,6 +931,13 @@ declare module '@tanstack/react-router' {
       path: '/login'
       fullPath: '/login'
       preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/new': {
+      id: '/new'
+      path: '/new'
+      fullPath: '/new'
+      preLoaderRoute: typeof NewRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/pos': {
@@ -1060,6 +1113,13 @@ declare module '@tanstack/react-router' {
       path: '/old'
       fullPath: '/old/'
       preLoaderRoute: typeof OldIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/old/new': {
+      id: '/old/new'
+      path: '/old/new'
+      fullPath: '/old/new'
+      preLoaderRoute: typeof OldNewRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/pos/': {
@@ -1523,11 +1583,13 @@ const RRestaurantSlugRouteWithChildren = RRestaurantSlugRoute._addFileChildren(
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  BlogsRoute: BlogsRoute,
   ContactRoute: ContactRoute,
   DashboardRoute: DashboardRouteWithChildren,
   DeniedRoute: DeniedRoute,
   KitchenRoute: KitchenRoute,
   LoginRoute: LoginRoute,
+  NewRoute: NewRoute,
   PosRoute: PosRouteWithChildren,
   PrivacyRoute: PrivacyRoute,
   RobotsDottxtRoute: RobotsDottxtRoute,
@@ -1537,6 +1599,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiUploadRoute: ApiUploadRoute,
   DashboardSetupRoute: DashboardSetupRoute,
   DisplayTokenRoute: DisplayTokenRoute,
+  OldNewRoute: OldNewRoute,
   RRestaurantSlugRoute: RRestaurantSlugRouteWithChildren,
   OldIndexRoute: OldIndexRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,

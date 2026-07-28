@@ -3,6 +3,7 @@ import { ArrowUpRight, UtensilsCrossed } from 'lucide-react';
 import ParaglideLocaleSwitcher from '#/components/locale-switcher';
 import { m } from '#/paraglide/messages';
 import { ThemeSwitcher } from '../theme-switcher';
+import { RenderOnEnv } from '../conditions';
 
 export function MarketingHeader() {
 	return (
@@ -16,14 +17,16 @@ export function MarketingHeader() {
 			<div className="flex items-center gap-2">
 				<ThemeSwitcher />
 				<ParaglideLocaleSwitcher />
-				<Link
-					to="/login"
-					aria-label={m.team_login()}
-					className="inline-flex items-center gap-1.5 rounded-ui border border-ui-border bg-surface/80 px-3 py-[5px] text-sm font-bold text-foreground backdrop-blur transition hover:border-secondary sm:px-4"
-				>
-					<span className="hidden sm:inline">{m.team_login()}</span>
-					<ArrowUpRight size={14} />
-				</Link>
+				<RenderOnEnv env={['development', 'staging']}>
+					<Link
+						to="/login"
+						aria-label={m.team_login()}
+						className="inline-flex items-center gap-1.5 rounded-ui border border-ui-border bg-surface/80 px-3 py-[5px] text-sm font-bold text-foreground backdrop-blur transition hover:border-secondary sm:px-4"
+					>
+						<span className="hidden sm:inline">{m.team_login()}</span>
+						<ArrowUpRight size={14} />
+					</Link>
+				</RenderOnEnv>
 			</div>
 		</header>
 	);
@@ -47,9 +50,11 @@ export function MarketingFooter() {
 					<Link to="/terms" className="font-semibold hover:text-foreground">
 						{m.terms()}
 					</Link>
-					<Link to="/login" className="font-semibold hover:text-foreground">
-						{m.team_login()}
-					</Link>
+					<RenderOnEnv env={['development', 'staging']}>
+						<Link to="/login" className="font-semibold hover:text-foreground">
+							{m.team_login()}
+						</Link>
+					</RenderOnEnv>
 				</div>
 			</div>
 		</footer>

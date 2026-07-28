@@ -50,7 +50,7 @@ secret:
 
 ```bash
 pnpm exec wrangler secret put BETTER_AUTH_SECRET --env staging
-pnpm exec wrangler secret put CUSTOMER_AUTH_SECRET --env staging
+pnpm exec wrangler secret put APP_SECRET --env staging
 pnpm exec wrangler secret put TURNSTILE_SITE_KEY --env staging
 pnpm exec wrangler secret put TURNSTILE_SECRET_KEY --env staging
 ```
@@ -82,7 +82,7 @@ submissions fail closed if Turnstile is unavailable or not configured. Local
 development falls back to Cloudflare's official always-pass test key pair.
 
 Never commit secret values to `wrangler.jsonc` or an environment file.
-`CUSTOMER_AUTH_SECRET` signs customer OTP challenges independently from staff
+`APP_SECRET` signs customer OTP challenges independently from staff
 authentication and should be generated as a separate high-entropy value.
 
 The current EVC Plus and eDahab adapters create manual USSD payment

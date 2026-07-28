@@ -104,7 +104,7 @@ file:
 
 ```bash
 pnpm exec wrangler secret put BETTER_AUTH_SECRET
-pnpm exec wrangler secret put CUSTOMER_AUTH_SECRET
+pnpm exec wrangler secret put APP_SECRET
 pnpm deploy
 ```
 

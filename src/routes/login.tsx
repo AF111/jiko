@@ -17,6 +17,9 @@ import { m } from '#/paraglide/messages';
 
 export const Route = createFileRoute('/login')({
 	beforeLoad: async () => {
+		if (__APP_ENV__ === 'production') {
+			throw redirect({ to: '/' });
+		}
 		const sessionUser = await getSessionUser();
 		if (sessionUser) {
 			throw redirect({

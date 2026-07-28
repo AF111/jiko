@@ -42,13 +42,12 @@ export async function sha256(value: string) {
 }
 
 export async function keyedHash(value: string) {
-	const customerAuthSecret = (
-		env as typeof env & { CUSTOMER_AUTH_SECRET?: string }
-	).CUSTOMER_AUTH_SECRET;
+	const customerAuthSecret = (env as typeof env & { APP_SECRET?: string })
+		.APP_SECRET;
 	const secret = customerAuthSecret || env.BETTER_AUTH_SECRET;
 	if (!secret || secret.length < 32)
 		throw new Error(
-			'CUSTOMER_AUTH_SECRET or BETTER_AUTH_SECRET must be at least 32 characters',
+			'APP_SECRET or BETTER_AUTH_SECRET must be at least 32 characters',
 		);
 	const key = await crypto.subtle.importKey(
 		'raw',

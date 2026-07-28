@@ -15,6 +15,7 @@ import { db } from '#/db';
 import { users } from '#/db/auth-schema';
 import { restaurantMembers, restaurants } from '#/db/schema';
 import { turnstileSecretKey } from '#/lib/turnstile.server';
+import { m } from '#/paraglide/messages';
 
 async function isCashierOnlyUser(email: string) {
 	const user = await db.query.users.findFirst({
@@ -153,6 +154,9 @@ export const auth = betterAuth({
 			otpLength: 6,
 			expiresIn: 10 * 60,
 			async sendVerificationOTP({ email, otp }) {
+				if (__APP_ENV__ === 'production') {
+					throw new Error(m.pre_launch_login_attempt());
+				}
 				if (await isCashierOnlyUser(email)) return;
 				try {
 					await env.EMAIL.send({

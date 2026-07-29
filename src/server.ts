@@ -58,6 +58,10 @@ export default Sentry.withSentry(
 				return stagingAccess.response;
 			}
 
+			if (url.pathname.startsWith('/_serverFn')) {
+				return await paraglideMiddleware(request, () => handler.fetch(request));
+			}
+
 			if (!isAllowedRpcMethod(url.pathname, request.method)) {
 				return new Response('Method Not Allowed', {
 					status: 405,

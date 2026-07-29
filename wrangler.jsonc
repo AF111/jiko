@@ -57,8 +57,8 @@
 				{
 					"binding": "DB",
 					"database_name": "jiko-staging-db",
-					"migrations_dir": "drizzle",
-					"database_id": "4e88fd7a-6419-4228-9215-3fbc9dd54622"
+					"database_id": "98bb8b5a-8287-46c9-b845-c313cba4fa94",
+					"migrations_dir": "drizzle"
 				}
 			],
 			"r2_buckets": [
@@ -104,7 +104,7 @@
 			"r2_buckets": [
 				{
 					"binding": "JIKO_PUBLIC_BUCKET",
-					"bucket_name": "jiko-public" 
+					"bucket_name": "jiko-public"
 				}
 			],
 			"d1_databases": [
@@ -127,7 +127,7 @@
 				"APP_ENV": "development",
 				"BETTER_AUTH_URL": "https://www.jiko.so",
 				"EMAIL_FROM": "no-reply@email.jiko.so",
-				"R2_PUBLIC_URL": "http://localhost:3000/api/images",
+				"R2_PUBLIC_URL": "http://cdn.jiko.so",
 				"TURNSTILE_SITE_KEY": "0x4AAAAAAD_QdXgZLzjVgJjd"
 			},
 			"secrets": {

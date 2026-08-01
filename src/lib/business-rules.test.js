@@ -646,11 +646,12 @@ describe('POS order rules', () => {
 		assert.equal(isOrderFulfilled('unpaid', 'done'), false);
 	});
 
-	it('locks operational changes after an order is served', () => {
-		assert.equal(isOrderLocked('served', 'done'), true);
-		assert.equal(isOrderLocked('open', 'done'), false);
-		assert.equal(isOrderLocked('completed', 'cooking'), false);
-		assert.equal(isOrderLocked('completed', 'done'), false);
+	it('locks operational changes after service, cancellation, or full refund', () => {
+		assert.equal(isOrderLocked('served', 'paid'), true);
+		assert.equal(isOrderLocked('cancelled', 'unpaid'), true);
+		assert.equal(isOrderLocked('open', 'refunded'), true);
+		assert.equal(isOrderLocked('completed', 'paid'), false);
+		assert.equal(isOrderLocked('completed', 'partially_refunded'), false);
 	});
 
 	it('moves admin order actions through the constrained service workflow', () => {
@@ -665,6 +666,15 @@ describe('POS order rules', () => {
 		);
 		assert.deepEqual(
 			nextOrderWorkflowState({
+				action: 'return_to_queue',
+				orderStatus: 'open',
+				paymentStatus: 'paid',
+				kitchenStatus: 'cooking',
+			}),
+			{ status: 'open', kitchenStatus: 'to_cook' },
+		);
+		assert.deepEqual(
+			nextOrderWorkflowState({
 				action: 'finish_cooking',
 				orderStatus: 'open',
 				paymentStatus: 'paid',
@@ -674,6 +684,15 @@ describe('POS order rules', () => {
 		);
 		assert.deepEqual(
 			nextOrderWorkflowState({
+				action: 'recall_to_cooking',
+				orderStatus: 'completed',
+				paymentStatus: 'paid',
+				kitchenStatus: 'done',
+			}),
+			{ status: 'open', kitchenStatus: 'cooking' },
+		);
+		assert.deepEqual(
+			nextOrderWorkflowState({
 				action: 'mark_served',
 				orderStatus: 'completed',
 				paymentStatus: 'paid',
@@ -681,14 +700,15 @@ describe('POS order rules', () => {
 			}),
 			{ status: 'served', kitchenStatus: 'done' },
 		);
-		assert.deepEqual(
-			nextOrderWorkflowState({
-				action: 'mark_served',
-				orderStatus: 'completed',
-				paymentStatus: 'refunded',
-				kitchenStatus: 'done',
-			}),
-			{ status: 'served', kitchenStatus: 'done' },
+		assert.throws(
+			() =>
+				nextOrderWorkflowState({
+					action: 'mark_served',
+					orderStatus: 'completed',
+					paymentStatus: 'refunded',
+					kitchenStatus: 'done',
+				}),
+			/Fully refunded orders cannot be changed/,
 		);
 		assert.throws(() =>
 			nextOrderWorkflowState({
@@ -698,9 +718,80 @@ describe('POS order rules', () => {
 				kitchenStatus: 'done',
 			}),
 		);
+		assert.throws(
+			() =>
+				nextOrderWorkflowState({
+					action: 'recall_to_cooking',
+					orderStatus: 'served',
+					paymentStatus: 'paid',
+					kitchenStatus: 'done',
+				}),
+			/Served orders are final/,
+		);
 	});
 
-	it('lets cashiers move cooking orders to ready and back, but never undo served', () => {
+	it('runs the complete bidirectional kitchen flow until service locks it', () => {
+		let state = { status: 'open', kitchenStatus: 'to_cook' };
+		const move = (action) => {
+			state = nextOrderWorkflowState({
+				action,
+				orderStatus: state.status,
+				paymentStatus: 'paid',
+				kitchenStatus: state.kitchenStatus,
+			});
+			return state;
+		};
+
+		assert.deepEqual(move('start_cooking'), {
+			status: 'open',
+			kitchenStatus: 'cooking',
+		});
+		assert.deepEqual(move('return_to_queue'), {
+			status: 'open',
+			kitchenStatus: 'to_cook',
+		});
+		assert.deepEqual(move('start_cooking'), {
+			status: 'open',
+			kitchenStatus: 'cooking',
+		});
+		assert.deepEqual(move('finish_cooking'), {
+			status: 'completed',
+			kitchenStatus: 'done',
+		});
+		assert.deepEqual(move('recall_to_cooking'), {
+			status: 'open',
+			kitchenStatus: 'cooking',
+		});
+		assert.deepEqual(move('finish_cooking'), {
+			status: 'completed',
+			kitchenStatus: 'done',
+		});
+		assert.deepEqual(move('mark_served'), {
+			status: 'served',
+			kitchenStatus: 'done',
+		});
+		assert.throws(() => move('recall_to_cooking'), /Served orders are final/);
+	});
+
+	it('moves kitchen orders forward and backward between adjacent stages', () => {
+		assert.deepEqual(
+			nextCashierKitchenState({
+				orderStatus: 'open',
+				paymentStatus: 'paid',
+				kitchenStatus: 'to_cook',
+				nextKitchenStatus: 'cooking',
+			}),
+			{ status: 'open', kitchenStatus: 'cooking' },
+		);
+		assert.deepEqual(
+			nextCashierKitchenState({
+				orderStatus: 'open',
+				paymentStatus: 'paid',
+				kitchenStatus: 'cooking',
+				nextKitchenStatus: 'to_cook',
+			}),
+			{ status: 'open', kitchenStatus: 'to_cook' },
+		);
 		assert.deepEqual(
 			nextCashierKitchenState({
 				orderStatus: 'open',
@@ -728,6 +819,16 @@ describe('POS order rules', () => {
 					nextKitchenStatus: 'cooking',
 				}),
 			/Served orders are final/,
+		);
+		assert.throws(
+			() =>
+				nextCashierKitchenState({
+					orderStatus: 'completed',
+					paymentStatus: 'refunded',
+					kitchenStatus: 'done',
+					nextKitchenStatus: 'cooking',
+				}),
+			/Fully refunded orders cannot be changed/,
 		);
 		assert.throws(() =>
 			nextCashierKitchenState({

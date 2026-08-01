@@ -3720,17 +3720,22 @@ function PastOrderDetail({
 	const canServe =
 		order.status === 'completed' &&
 		order.kitchenStatus === 'done' &&
-		['paid', 'partially_refunded', 'refunded'].includes(order.paymentStatus);
-	const nextKitchenAction =
-		order.status === 'served' || order.status === 'cancelled'
-			? null
+		['paid', 'partially_refunded'].includes(order.paymentStatus);
+	const kitchenActions =
+		order.status === 'served' ||
+		order.status === 'cancelled' ||
+		order.paymentStatus === 'refunded'
+			? []
 			: order.kitchenStatus === 'to_cook'
-				? { status: 'cooking' as const, label: m.start_cooking() }
+				? [{ status: 'cooking' as const, label: m.start_cooking() }]
 				: order.kitchenStatus === 'cooking'
-					? { status: 'done' as const, label: m.mark_ready() }
+					? [
+							{ status: 'to_cook' as const, label: m.send_back() },
+							{ status: 'done' as const, label: m.mark_ready() },
+						]
 					: order.kitchenStatus === 'done'
-						? { status: 'cooking' as const, label: m.back_to_cooking() }
-						: null;
+						? [{ status: 'cooking' as const, label: m.back_to_cooking() }]
+						: [];
 	return (
 		<div className="p-4">
 			<button
@@ -3923,14 +3928,15 @@ function PastOrderDetail({
 			{(cancellable ||
 				refundable ||
 				canServe ||
-				nextKitchenAction ||
+				kitchenActions.length > 0 ||
 				Boolean(order.pendingPayment)) && (
 				<div className="mt-4 grid gap-2 sm:grid-cols-2">
-					{nextKitchenAction && (
+					{kitchenActions.map((kitchenAction) => (
 						<button
+							key={kitchenAction.status}
 							type="button"
 							disabled={updatingKitchen || serving}
-							onClick={() => void onKitchenStatus(nextKitchenAction.status)}
+							onClick={() => void onKitchenStatus(kitchenAction.status)}
 							className="inline-flex h-12 items-center justify-center gap-2 rounded-lg border border-amber-200 bg-amber-50 text-sm font-black text-amber-900 transition hover:bg-amber-100 disabled:opacity-50"
 						>
 							{updatingKitchen ? (
@@ -3938,9 +3944,9 @@ function PastOrderDetail({
 							) : (
 								<ChefHat size={17} />
 							)}
-							{nextKitchenAction.label}
+							{kitchenAction.label}
 						</button>
-					)}
+					))}
 					{order.pendingPayment && (
 						<button
 							type="button"

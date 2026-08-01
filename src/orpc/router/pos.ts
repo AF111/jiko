@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:workers';
-import { ORPCError, os } from '@orpc/server';
+import { ORPCError } from '@orpc/server';
 import {
 	and,
 	asc,
@@ -60,7 +60,6 @@ import {
 	datedOrderReference,
 	includedTaxAmount,
 	isOrderFulfilled,
-	isOrderLocked,
 	itemRefundAllocation,
 	loyaltyAward,
 	nextCashierKitchenState,
@@ -551,6 +550,7 @@ async function kitchenOrdersForBranch(branch: typeof restaurants.$inferSelect) {
 				isNotNull(orders.kitchenStatus),
 				or(isNull(orders.scheduledFor), lte(orders.scheduledFor, new Date())),
 				notInArray(orders.status, ['held', 'settling', 'served', 'cancelled']),
+				ne(orders.paymentStatus, 'refunded'),
 			),
 		)
 		.orderBy(asc(orders.sentAt), asc(orders.createdAt));
@@ -3351,10 +3351,6 @@ export const updateKitchenStatus = procedure
 		const currentKitchenStatus = order.kitchenStatus;
 		if (!currentKitchenStatus)
 			throw new ORPCError('NOT_FOUND', { message: 'Kitchen order not found' });
-		if (isOrderLocked(order.status, currentKitchenStatus))
-			throw new ORPCError('CONFLICT', {
-				message: 'Served orders are final and cannot be moved back',
-			});
 		let next: ReturnType<typeof nextCashierKitchenState>;
 		try {
 			next = nextCashierKitchenState({
@@ -3929,6 +3925,7 @@ export const displayData = procedure
 						'served',
 						'cancelled',
 					]),
+					ne(orders.paymentStatus, 'refunded'),
 				),
 			)
 			.orderBy(asc(orders.sentAt), asc(orders.createdAt));
@@ -3971,14 +3968,23 @@ export const updateDisplayKitchenStatus = procedure
 		if (!order) throw new Error('Kitchen order not found');
 		const currentKitchenStatus = order.kitchenStatus;
 		if (!currentKitchenStatus) throw new Error('Kitchen order not found');
-		if (
-			isOrderLocked(order.status, currentKitchenStatus) ||
-			(order.status === 'completed' && currentKitchenStatus === 'done')
-		)
-			throw new Error('A completed kitchen order can only be marked as served');
-		const status = isOrderFulfilled(order.paymentStatus, input.kitchenStatus)
-			? 'completed'
-			: 'open';
+		let next: ReturnType<typeof nextCashierKitchenState>;
+		try {
+			next = nextCashierKitchenState({
+				orderStatus: order.status,
+				paymentStatus: order.paymentStatus,
+				kitchenStatus: currentKitchenStatus,
+				nextKitchenStatus: input.kitchenStatus,
+			});
+		} catch (cause) {
+			throw new ORPCError('CONFLICT', {
+				message:
+					cause instanceof Error
+						? cause.message
+						: 'Order cannot move to that kitchen stage',
+			});
+		}
+		const { status } = next;
 		const updated = await db
 			.update(orders)
 			.set({
@@ -4171,7 +4177,9 @@ export const updateOrderStatus = procedure
 			action: z.enum([
 				'send_to_kitchen',
 				'start_cooking',
+				'return_to_queue',
 				'finish_cooking',
+				'recall_to_cooking',
 				'mark_served',
 			]),
 		}),

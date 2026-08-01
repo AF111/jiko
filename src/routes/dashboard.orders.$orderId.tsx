@@ -91,8 +91,8 @@ function OrderDetailPage() {
 			/>
 		);
 	const { detail: order } = query.data;
-	const locked = isOrderLocked(order.status, order.kitchenStatus);
-	const immutable = locked || order.status === 'cancelled';
+	const locked = isOrderLocked(order.status, order.paymentStatus);
+	const immutable = locked;
 	const reference = orderReference(order.orderRef, order.id);
 	const refundableAmount = order.total - order.refundedAmount;
 	const hasReturnableItems = order.lines.some(
@@ -120,6 +120,8 @@ function OrderDetailPage() {
 							)
 						? ('mark_served' as const)
 						: null;
+	const canRecallToCooking = !immutable && order.kitchenStatus === 'done';
+	const canReturnToQueue = !immutable && order.kitchenStatus === 'cooking';
 	const refresh = async () => {
 		await Promise.all([
 			client.invalidateQueries({ queryKey: orpc.pos.getAdminOrder.key() }),
@@ -166,7 +168,9 @@ function OrderDetailPage() {
 		action:
 			| 'send_to_kitchen'
 			| 'start_cooking'
+			| 'return_to_queue'
 			| 'finish_cooking'
+			| 'recall_to_cooking'
 			| 'mark_served',
 	) => {
 		setFeedback(null);
@@ -476,7 +480,7 @@ function OrderDetailPage() {
 							{immutable ? (
 								<div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4">
 									<p className="text-sm font-semibold text-amber-900">
-										{locked
+										{order.status === 'served'
 											? m.served_order_final()
 											: m.order_changes_unavailable()}
 									</p>
@@ -501,26 +505,52 @@ function OrderDetailPage() {
 											</p>
 										</div>
 									</div>
-									{nextWorkflowAction ? (
-										<button
-											type="button"
-											disabled={update.isPending}
-											onClick={() => void applyStatus(nextWorkflowAction)}
-											className="mt-3 inline-flex h-11 items-center gap-2 rounded-xl bg-brand px-4 text-sm font-bold text-white disabled:opacity-50"
-										>
-											{nextWorkflowAction === 'mark_served' ? (
-												<CheckCircle2 size={17} />
-											) : (
-												<ChefHat size={17} />
+									{nextWorkflowAction ||
+									canRecallToCooking ||
+									canReturnToQueue ? (
+										<div className="mt-3 flex flex-wrap gap-2">
+											{canReturnToQueue && (
+												<button
+													type="button"
+													disabled={update.isPending}
+													onClick={() => void applyStatus('return_to_queue')}
+													className="inline-flex h-11 items-center gap-2 rounded-xl border border-neutral-200 bg-white px-4 text-sm font-bold text-neutral-700 disabled:opacity-50"
+												>
+													<ArrowLeft size={17} /> {m.send_back()}
+												</button>
 											)}
-											{nextWorkflowAction === 'send_to_kitchen'
-												? m.send_to_kitchen()
-												: nextWorkflowAction === 'start_cooking'
-													? m.start_cooking()
-													: nextWorkflowAction === 'finish_cooking'
-														? m.mark_ready()
-														: m.mark_served()}
-										</button>
+											{canRecallToCooking && (
+												<button
+													type="button"
+													disabled={update.isPending}
+													onClick={() => void applyStatus('recall_to_cooking')}
+													className="inline-flex h-11 items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 text-sm font-bold text-amber-900 disabled:opacity-50"
+												>
+													<RotateCcw size={17} /> {m.back_to_cooking()}
+												</button>
+											)}
+											{nextWorkflowAction && (
+												<button
+													type="button"
+													disabled={update.isPending}
+													onClick={() => void applyStatus(nextWorkflowAction)}
+													className="inline-flex h-11 items-center gap-2 rounded-xl bg-brand px-4 text-sm font-bold text-white disabled:opacity-50"
+												>
+													{nextWorkflowAction === 'mark_served' ? (
+														<CheckCircle2 size={17} />
+													) : (
+														<ChefHat size={17} />
+													)}
+													{nextWorkflowAction === 'send_to_kitchen'
+														? m.send_to_kitchen()
+														: nextWorkflowAction === 'start_cooking'
+															? m.start_cooking()
+															: nextWorkflowAction === 'finish_cooking'
+																? m.mark_ready()
+																: m.mark_served()}
+												</button>
+											)}
+										</div>
 									) : order.kitchenStatus === 'done' &&
 										order.paymentStatus !== 'paid' ? (
 										<p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm font-semibold text-amber-900">

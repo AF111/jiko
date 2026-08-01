@@ -24,6 +24,9 @@ import {
 	type KitchenStatus,
 	kitchenStatusStyles,
 } from './kitchen';
+import { useFeedback } from '#/hooks/use-feedback';
+import clsx from 'clsx';
+import { motion, AnimatePresence } from 'framer-motion';
 
 export const Route = createFileRoute('/display/$token')({
 	head: () => ({
@@ -215,7 +218,7 @@ function KitchenTokenDisplay({
 }) {
 	const client = useQueryClient();
 	const [sound, setSound] = useState(true);
-	const [feedback, setFeedback] = useState<string | null>(null);
+	const [feedback, setFeedback] = useFeedback(null);
 	const seenOrders = useRef<Set<string> | null>(null);
 	const update = useMutation(
 		orpc.pos.updateDisplayKitchenStatus.mutationOptions(),
@@ -301,13 +304,31 @@ function KitchenTokenDisplay({
 				}
 			/>
 			<main className="mx-auto max-w-[1800px] p-3 sm:p-5">
-				{feedback && (
-					<div className="mb-3 flex justify-end px-1">
-						<p className="rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-white/75">
-							{feedback}
-						</p>
+				<div
+					className={clsx(
+						'mb-3 flex min-h-6 justify-end px-1 transition-opacity duration-200',
+						feedback ? 'opacity-100' : 'pointer-events-none opacity-0',
+					)}
+					aria-live="polite"
+					aria-hidden={!feedback}
+				>
+					<div className="grid min-w-32 place-items-center rounded-full bg-white/10 px-3 py-1">
+						<AnimatePresence initial={false} mode="popLayout">
+							{feedback && (
+								<motion.p
+									key={feedback}
+									className="col-start-1 row-start-1 whitespace-nowrap text-xs font-semibold text-white/75"
+									initial={{ opacity: 0, y: 2 }}
+									animate={{ opacity: 1, y: 0 }}
+									exit={{ opacity: 0, y: -2 }}
+									transition={{ duration: 0.15, ease: 'easeOut' }}
+								>
+									{feedback}
+								</motion.p>
+							)}
+						</AnimatePresence>
 					</div>
-				)}
+				</div>
 				<div className="grid items-start gap-3 xl:grid-cols-3">
 					{columns.map(({ status, title, icon: Icon }) => {
 						const orders = data.orders.filter(

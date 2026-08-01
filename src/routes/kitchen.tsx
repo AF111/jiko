@@ -28,6 +28,9 @@ import { playPosFeedback } from '#/lib/pos-feedback';
 import { orpc, type client as orpcClient } from '#/orpc/client';
 import { m } from '#/paraglide/messages';
 import { getLocale } from '#/paraglide/runtime';
+import { useFeedback } from '#/hooks/use-feedback';
+import { motion, AnimatePresence } from 'framer-motion';
+import clsx from 'clsx';
 
 export const Route = createFileRoute('/kitchen')({
 	validateSearch: z.object({
@@ -60,7 +63,7 @@ function KitchenDisplay() {
 	const client = useQueryClient();
 	const [sound, setSound] = useState(true);
 	const [now, setNow] = useState(() => new Date());
-	const [feedback, setFeedback] = useState<string | null>(null);
+	const [feedback, setFeedback] = useFeedback(null);
 	const seenOrders = useRef<Set<string> | null>(null);
 	const query = useQuery({
 		...orpc.pos.listKitchenOrders.queryOptions({
@@ -208,13 +211,44 @@ function KitchenDisplay() {
 			/>
 
 			<main className="mx-auto max-w-[1800px] p-3 sm:p-5">
-				{feedback && (
-					<div className="mb-3 flex justify-end px-1">
-						<p className="rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-white/75">
-							{feedback}
-						</p>
-					</div>
-				)}
+				<div
+					className={clsx(
+						'mb-3 flex min-h-6 justify-end px-1',
+						'transition-opacity duration-200',
+						feedback ? 'opacity-100' : 'pointer-events-none opacity-0',
+					)}
+					aria-live="polite"
+					aria-hidden={!feedback}
+				>
+					<p
+						className={clsx(
+							'grid min-w-24 place-items-center',
+							'rounded-full bg-white/10 px-3 py-1',
+							'text-xs font-semibold text-white/75',
+						)}
+					>
+						<AnimatePresence initial={false} mode="sync">
+							{feedback && (
+								<motion.span
+									key={feedback}
+									className="col-start-1 row-start-1 whitespace-nowrap"
+									initial={{ opacity: 0 }}
+									animate={{ opacity: 1 }}
+									exit={{ opacity: 0 }}
+									transition={{ duration: 0.15 }}
+								>
+									{feedback}
+								</motion.span>
+							)}
+						</AnimatePresence>
+
+						{!feedback && (
+							<span className="col-start-1 row-start-1" aria-hidden>
+								&nbsp;
+							</span>
+						)}
+					</p>
+				</div>
 				<div className="grid items-start gap-3 xl:grid-cols-3">
 					{columns.map(({ status, title, icon: Icon }) => {
 						const columnOrders = query.data.orders.filter(

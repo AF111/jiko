@@ -649,11 +649,20 @@ export function isCustomerOrderComplete({
 	);
 }
 
-export function isOrderLocked(
+export function orderOperationalLockReason(
 	orderStatus: string,
-	_kitchenStatus: string | null,
+	paymentStatus: string,
 ) {
-	return orderStatus === 'served';
+	if (orderStatus === 'served')
+		return 'Served orders are final and cannot be changed';
+	if (orderStatus === 'cancelled') return 'Cancelled orders cannot be changed';
+	if (paymentStatus === 'refunded')
+		return 'Fully refunded orders cannot be changed';
+	return null;
+}
+
+export function isOrderLocked(orderStatus: string, paymentStatus: string) {
+	return orderOperationalLockReason(orderStatus, paymentStatus) !== null;
 }
 
 export function customerOrderCancellationAvailability({
@@ -688,7 +697,9 @@ export function customerOrderCancellationAvailability({
 export type OrderWorkflowAction =
 	| 'send_to_kitchen'
 	| 'start_cooking'
+	| 'return_to_queue'
 	| 'finish_cooking'
+	| 'recall_to_cooking'
 	| 'mark_served';
 
 export function nextCashierKitchenState({
@@ -702,12 +713,11 @@ export function nextCashierKitchenState({
 	kitchenStatus: string | null;
 	nextKitchenStatus: 'to_cook' | 'cooking' | 'done';
 }) {
-	if (orderStatus === 'served')
-		throw new Error('Served orders are final and cannot be moved back');
-	if (orderStatus === 'cancelled')
-		throw new Error('Cancelled orders cannot be changed');
+	const lockReason = orderOperationalLockReason(orderStatus, paymentStatus);
+	if (lockReason) throw new Error(lockReason);
 	const allowed =
 		(kitchenStatus === 'to_cook' && nextKitchenStatus === 'cooking') ||
+		(kitchenStatus === 'cooking' && nextKitchenStatus === 'to_cook') ||
 		(kitchenStatus === 'cooking' && nextKitchenStatus === 'done') ||
 		(kitchenStatus === 'done' && nextKitchenStatus === 'cooking');
 	if (!allowed) throw new Error('This order cannot move to that kitchen stage');
@@ -730,15 +740,15 @@ export function nextOrderWorkflowState({
 	paymentStatus: string;
 	kitchenStatus: string | null;
 }) {
-	if (orderStatus === 'cancelled')
-		throw new Error('Cancelled orders cannot be changed');
-	if (isOrderLocked(orderStatus, kitchenStatus))
-		throw new Error('Served orders are final and can only be refunded');
+	const lockReason = orderOperationalLockReason(orderStatus, paymentStatus);
+	if (lockReason) throw new Error(lockReason);
 
 	const expectedKitchenStatus = {
 		send_to_kitchen: null,
 		start_cooking: 'to_cook',
+		return_to_queue: 'cooking',
 		finish_cooking: 'cooking',
+		recall_to_cooking: 'done',
 		mark_served: 'done',
 	} as const;
 	if (kitchenStatus !== expectedKitchenStatus[action])
@@ -755,9 +765,11 @@ export function nextOrderWorkflowState({
 	const nextKitchenStatus =
 		action === 'send_to_kitchen'
 			? ('to_cook' as const)
-			: action === 'start_cooking'
-				? ('cooking' as const)
-				: ('done' as const);
+			: action === 'return_to_queue'
+				? ('to_cook' as const)
+				: action === 'start_cooking' || action === 'recall_to_cooking'
+					? ('cooking' as const)
+					: ('done' as const);
 	return {
 		status:
 			action === 'mark_served'

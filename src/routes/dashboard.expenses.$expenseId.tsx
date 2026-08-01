@@ -75,7 +75,52 @@ function EditExpensePage() {
 					</Link>
 				}
 			/>
-			{expense.voidedAt ? (
+			{expense.branchDisabled ? (
+				<Card>
+					<CardHeader
+						title={m.read_only_financial_history()}
+						description={m.branch_financial_history_hint()}
+					/>
+					<dl className="grid gap-4 border-t p-5 text-sm md:grid-cols-2">
+						<div>
+							<dt className="font-semibold text-muted">{m.amount()}</dt>
+							<dd className="mt-1 font-bold">
+								${(expense.amount / 100).toFixed(2)}
+							</dd>
+						</div>
+						<div>
+							<dt className="font-semibold text-muted">
+								{m.expense_category()}
+							</dt>
+							<dd className="mt-1">{expense.category.replaceAll('_', ' ')}</dd>
+						</div>
+						<div>
+							<dt className="font-semibold text-muted">{m.payee()}</dt>
+							<dd className="mt-1">{expense.payee || '-'}</dd>
+						</div>
+						<div>
+							<dt className="font-semibold text-muted">{m.payment_method()}</dt>
+							<dd className="mt-1">
+								{expense.paymentMethod.replaceAll('_', ' ')}
+							</dd>
+						</div>
+						{expense.reference && (
+							<div className="md:col-span-2">
+								<dt className="font-semibold text-muted">
+									{m.expense_reference()}
+								</dt>
+								<dd className="mt-1">{expense.reference}</dd>
+							</div>
+						)}
+						{expense.notes && (
+							<div className="md:col-span-2">
+								<dt className="font-semibold text-muted">{m.notes()}</dt>
+								<dd className="mt-1 whitespace-pre-wrap">{expense.notes}</dd>
+							</div>
+						)}
+					</dl>
+				</Card>
+			) : expense.voidedAt ? (
 				<Card>
 					<CardHeader
 						title={m.expense_voided()}
@@ -138,7 +183,7 @@ function EditExpensePage() {
 					</Card>
 				</>
 			)}
-			{voiding ? (
+			{voiding && !expense.branchDisabled ? (
 				<DeleteConfirmDialog
 					open
 					entityName={expense.description}

@@ -4,7 +4,9 @@ import { useEffect, useRef, useState } from 'react';
 import { ChoiceMenu } from '#/components/admin/choice-menu';
 import { m } from '#/paraglide/messages';
 
-const paginationPreloadMargin = '15rem';
+type IntersectionObserverRootMargin = `${number}px` | `${number}%`;
+const paginationPreloadMargin =
+	'240px' satisfies IntersectionObserverRootMargin;
 
 export type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'ghost';
 export type ButtonSize = 'default' | 'small';

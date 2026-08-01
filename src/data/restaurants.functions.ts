@@ -27,11 +27,22 @@ import {
 	paymentConfigurationsForMethod,
 } from '#/lib/payment-settings.server';
 import { normalizeStorefrontStyle } from '#/lib/storefront-style';
+import {
+	DEFAULT_STOREFRONT_ACCENT_COLOR,
+	DEFAULT_STOREFRONT_BRAND_COLOR,
+	normalizeStorefrontColor,
+} from '#/lib/storefront-theme';
 import { getLocale } from '#/paraglide/runtime';
 import { NO_BRANCH_ACCESS_MESSAGE, requireWorkspace } from '#/orpc/workspace';
 
 const publicText = (value: LocalizedText) => localizedText(value, getLocale());
-const publicBranch = (branch: typeof restaurants.$inferSelect) => ({
+const publicBranch = (
+	branch: typeof restaurants.$inferSelect,
+	timeSettings: Pick<
+		typeof restaurants.$inferSelect,
+		'timeZone' | 'timeFormat'
+	>,
+) => ({
 	id: branch.id,
 	name: branch.name,
 	slug: branch.slug,
@@ -40,7 +51,8 @@ const publicBranch = (branch: typeof restaurants.$inferSelect) => ({
 	email: branch.email,
 	isPrimary: branch.isPrimary,
 	openingHours: branch.openingHours,
-	timeZone: branch.timeZone,
+	timeZone: timeSettings.timeZone,
+	timeFormat: timeSettings.timeFormat,
 });
 
 async function requireUser() {
@@ -94,6 +106,7 @@ export const getPublicRestaurant = createServerFn({ method: 'GET' })
 				.where(
 					and(
 						eq(restaurants.isPublished, true),
+						isNull(restaurants.disabledAt),
 						or(
 							eq(restaurants.id, restaurant.id),
 							eq(restaurants.parentRestaurantId, restaurant.id),
@@ -129,9 +142,17 @@ export const getPublicRestaurant = createServerFn({ method: 'GET' })
 			phone: branch?.phone || restaurant.phone,
 			email: branch?.email || restaurant.email,
 			storefrontStyle: normalizeStorefrontStyle(restaurant.storefrontStyle),
+			storefrontBrandColor: normalizeStorefrontColor(
+				restaurant.storefrontBrandColor,
+				DEFAULT_STOREFRONT_BRAND_COLOR,
+			),
+			storefrontAccentColor: normalizeStorefrontColor(
+				restaurant.storefrontAccentColor,
+				DEFAULT_STOREFRONT_ACCENT_COLOR,
+			),
 			primaryBranchSlug: branch?.slug ?? restaurant.slug,
-			primaryBranch: publicBranch(branch),
-			branches: branches.map(publicBranch),
+			primaryBranch: publicBranch(branch, restaurant),
+			branches: branches.map((row) => publicBranch(row, restaurant)),
 			helpChannels: helpChannels.map((channel) => ({
 				id: channel.id,
 				type: channel.type,
@@ -158,6 +179,7 @@ export const getPublicMenu = createServerFn({ method: 'GET' })
 			.where(
 				and(
 					eq(restaurants.isPublished, true),
+					isNull(restaurants.disabledAt),
 					or(
 						eq(restaurants.id, restaurant.id),
 						eq(restaurants.parentRestaurantId, restaurant.id),
@@ -184,6 +206,9 @@ export const getPublicMenu = createServerFn({ method: 'GET' })
 			.select()
 			.from(itemBranches)
 			.where(eq(itemBranches.restaurantId, branch.id));
+		const assignmentsByItem = new Map(
+			assignments.map((assignment) => [assignment.itemId, assignment]),
+		);
 		const itemRows = assignments.length
 			? await db
 					.select()
@@ -244,7 +269,7 @@ export const getPublicMenu = createServerFn({ method: 'GET' })
 				)
 				.orderBy(asc(diningTables.sortOrder), asc(diningTables.name)),
 		]);
-		const openState = openingStateAt(branch.openingHours, branch.timeZone);
+		const openState = openingStateAt(branch.openingHours, restaurant.timeZone);
 		const paymentConfigurations = await effectivePaymentMethods(
 			restaurant.id,
 			branch.id,
@@ -279,21 +304,22 @@ export const getPublicMenu = createServerFn({ method: 'GET' })
 				logoUrl: restaurant.logoUrl,
 				storefrontStyle: normalizeStorefrontStyle(restaurant.storefrontStyle),
 			},
-			branches: branchRows.map(publicBranch),
+			branches: branchRows.map((row) => publicBranch(row, restaurant)),
 			branch: {
-				...publicBranch(branch),
+				...publicBranch(branch, restaurant),
 				openState,
 			},
 			ordering: {
 				isOpen: openState.isOpen,
 				nextOpeningAt: openState.isOpen
 					? null
-					: nextOpeningAt(branch.openingHours, branch.timeZone),
+					: nextOpeningAt(branch.openingHours, restaurant.timeZone),
 				paymentMethods,
 			},
 			categories: categoryRows.map((category) => ({
 				id: category.id,
 				name: publicText(category.name),
+				description: publicText(category.description),
 			})),
 			items: itemRows.map((item) => ({
 				id: item.id,
@@ -301,8 +327,11 @@ export const getPublicMenu = createServerFn({ method: 'GET' })
 				description: publicText(item.description),
 				salePrice: item.salePrice,
 				imageUrl: item.imageUrl,
+				imageBlurHash: item.imageBlurHash,
 				trackInventory: item.trackInventory,
-				isOutOfStock: item.isOutOfStock,
+				isOutOfStock:
+					item.isOutOfStock ||
+					!(assignmentsByItem.get(item.id)?.isAvailable ?? true),
 				isAvailable: item.isAvailable,
 				onlineOrderingEnabled: item.onlineOrderingEnabled,
 			})),
@@ -353,6 +382,7 @@ export const getDashboard = createServerFn({ method: 'GET' }).handler(
 					role: null,
 					canManageAllBranches: false,
 					branches: [] as (typeof restaurants.$inferSelect)[],
+					financialBranches: [] as (typeof restaurants.$inferSelect)[],
 					primaryBranch: null,
 					activeBranch: null,
 					categories: [],
@@ -377,6 +407,7 @@ export const getDashboard = createServerFn({ method: 'GET' }).handler(
 						role: membership.role,
 						canManageAllBranches: false,
 						branches: [] as (typeof restaurants.$inferSelect)[],
+						financialBranches: [] as (typeof restaurants.$inferSelect)[],
 						primaryBranch: null,
 						activeBranch: null,
 						categories: [],
@@ -401,9 +432,12 @@ export const getDashboard = createServerFn({ method: 'GET' }).handler(
 				.select({ id: restaurants.id })
 				.from(restaurants)
 				.where(
-					or(
-						eq(restaurants.id, workspace.business.id),
-						eq(restaurants.parentRestaurantId, workspace.business.id),
+					and(
+						isNull(restaurants.disabledAt),
+						or(
+							eq(restaurants.id, workspace.business.id),
+							eq(restaurants.parentRestaurantId, workspace.business.id),
+						),
 					),
 				),
 		]);
@@ -415,6 +449,7 @@ export const getDashboard = createServerFn({ method: 'GET' }).handler(
 				workspace.branches.some((accessible) => accessible.id === branch.id),
 			),
 			branches: workspace.branches,
+			financialBranches: workspace.allBranches,
 			primaryBranch: workspace.primaryBranch,
 			activeBranch: workspace.activeBranch,
 			categories: categoryRows,

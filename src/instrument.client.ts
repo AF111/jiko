@@ -10,4 +10,5 @@ Sentry.init({
 		// httpBodies: [],
 	},
 	environment: __APP_ENV__,
+	release: __SENTRY_RELEASE__,
 });

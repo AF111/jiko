@@ -30,10 +30,16 @@ export function handleStagingAccess(request: Request): StagingAccessResult {
 		return { kind: 'continue' };
 	}
 
-	const expectedAccessKey = env.STAGING_ACCESS_KEY;
+	const stagingEnv = env as typeof env & {
+		STAGING_ACCESS_KEY_SECRET?: string;
+	};
+	const expectedAccessKey =
+		stagingEnv.STAGING_ACCESS_KEY_SECRET ?? env.STAGING_ACCESS_KEY;
 
 	if (!expectedAccessKey) {
-		console.error('STAGING_ACCESS_KEY is missing while APP_ENV is staging');
+		console.error(
+			'STAGING_ACCESS_KEY_SECRET is missing while APP_ENV is staging',
+		);
 
 		return {
 			kind: 'configuration-error',

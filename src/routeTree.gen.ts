@@ -10,18 +10,19 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
-import { Route as BlogsRouteImport } from './routes/blogs'
 import { Route as ContactRouteImport } from './routes/contact'
 import { Route as DashboardRouteImport } from './routes/dashboard'
 import { Route as DeniedRouteImport } from './routes/denied'
 import { Route as KitchenRouteImport } from './routes/kitchen'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as NewRouteImport } from './routes/new'
+import { Route as NextRouteImport } from './routes/next'
 import { Route as PosRouteImport } from './routes/pos'
 import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as RobotsDottxtRouteImport } from './routes/robots[.]txt'
 import { Route as SelectBranchRouteImport } from './routes/select-branch'
 import { Route as SitemapDotxmlRouteImport } from './routes/sitemap[.]xml'
+import { Route as StaticBlogRouteImport } from './routes/static-blog'
 import { Route as TermsRouteImport } from './routes/terms'
 import { Route as ApiUploadRouteImport } from './routes/api.upload'
 import { Route as DashboardIndexRouteImport } from './routes/dashboard.index'
@@ -85,11 +86,6 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
-const BlogsRoute = BlogsRouteImport.update({
-  id: '/blogs',
-  path: '/blogs',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const ContactRoute = ContactRouteImport.update({
   id: '/contact',
   path: '/contact',
@@ -120,6 +116,11 @@ const NewRoute = NewRouteImport.update({
   path: '/new',
   getParentRoute: () => rootRouteImport,
 } as any)
+const NextRoute = NextRouteImport.update({
+  id: '/next',
+  path: '/next',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PosRoute = PosRouteImport.update({
   id: '/pos',
   path: '/pos',
@@ -143,6 +144,11 @@ const SelectBranchRoute = SelectBranchRouteImport.update({
 const SitemapDotxmlRoute = SitemapDotxmlRouteImport.update({
   id: '/sitemap.xml',
   path: '/sitemap.xml',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const StaticBlogRoute = StaticBlogRouteImport.update({
+  id: '/static-blog',
+  path: '/static-blog',
   getParentRoute: () => rootRouteImport,
 } as any)
 const TermsRoute = TermsRouteImport.update({
@@ -445,18 +451,19 @@ const RRestaurantSlugMenuRoute = RRestaurantSlugMenuRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
-  '/blogs': typeof BlogsRoute
   '/contact': typeof ContactRoute
   '/dashboard': typeof DashboardRouteWithChildren
   '/denied': typeof DeniedRoute
   '/kitchen': typeof KitchenRoute
   '/login': typeof LoginRoute
   '/new': typeof NewRoute
+  '/next': typeof NextRoute
   '/pos': typeof PosRouteWithChildren
   '/privacy': typeof PrivacyRoute
   '/robots.txt': typeof RobotsDottxtRoute
   '/select-branch': typeof SelectBranchRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
+  '/static-blog': typeof StaticBlogRoute
   '/terms': typeof TermsRoute
   '/api/upload': typeof ApiUploadRoute
   '/dashboard/audit-log': typeof DashboardAuditLogRoute
@@ -517,16 +524,17 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
-  '/blogs': typeof BlogsRoute
   '/contact': typeof ContactRoute
   '/denied': typeof DeniedRoute
   '/kitchen': typeof KitchenRoute
   '/login': typeof LoginRoute
   '/new': typeof NewRoute
+  '/next': typeof NextRoute
   '/privacy': typeof PrivacyRoute
   '/robots.txt': typeof RobotsDottxtRoute
   '/select-branch': typeof SelectBranchRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
+  '/static-blog': typeof StaticBlogRoute
   '/terms': typeof TermsRoute
   '/api/upload': typeof ApiUploadRoute
   '/dashboard/audit-log': typeof DashboardAuditLogRoute
@@ -578,18 +586,19 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
-  '/blogs': typeof BlogsRoute
   '/contact': typeof ContactRoute
   '/dashboard': typeof DashboardRouteWithChildren
   '/denied': typeof DeniedRoute
   '/kitchen': typeof KitchenRoute
   '/login': typeof LoginRoute
   '/new': typeof NewRoute
+  '/next': typeof NextRoute
   '/pos': typeof PosRouteWithChildren
   '/privacy': typeof PrivacyRoute
   '/robots.txt': typeof RobotsDottxtRoute
   '/select-branch': typeof SelectBranchRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
+  '/static-blog': typeof StaticBlogRoute
   '/terms': typeof TermsRoute
   '/api/upload': typeof ApiUploadRoute
   '/dashboard/audit-log': typeof DashboardAuditLogRoute
@@ -652,18 +661,19 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
-    | '/blogs'
     | '/contact'
     | '/dashboard'
     | '/denied'
     | '/kitchen'
     | '/login'
     | '/new'
+    | '/next'
     | '/pos'
     | '/privacy'
     | '/robots.txt'
     | '/select-branch'
     | '/sitemap.xml'
+    | '/static-blog'
     | '/terms'
     | '/api/upload'
     | '/dashboard/audit-log'
@@ -724,16 +734,17 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
-    | '/blogs'
     | '/contact'
     | '/denied'
     | '/kitchen'
     | '/login'
     | '/new'
+    | '/next'
     | '/privacy'
     | '/robots.txt'
     | '/select-branch'
     | '/sitemap.xml'
+    | '/static-blog'
     | '/terms'
     | '/api/upload'
     | '/dashboard/audit-log'
@@ -784,18 +795,19 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
-    | '/blogs'
     | '/contact'
     | '/dashboard'
     | '/denied'
     | '/kitchen'
     | '/login'
     | '/new'
+    | '/next'
     | '/pos'
     | '/privacy'
     | '/robots.txt'
     | '/select-branch'
     | '/sitemap.xml'
+    | '/static-blog'
     | '/terms'
     | '/api/upload'
     | '/dashboard/audit-log'
@@ -857,18 +869,19 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
-  BlogsRoute: typeof BlogsRoute
   ContactRoute: typeof ContactRoute
   DashboardRoute: typeof DashboardRouteWithChildren
   DeniedRoute: typeof DeniedRoute
   KitchenRoute: typeof KitchenRoute
   LoginRoute: typeof LoginRoute
   NewRoute: typeof NewRoute
+  NextRoute: typeof NextRoute
   PosRoute: typeof PosRouteWithChildren
   PrivacyRoute: typeof PrivacyRoute
   RobotsDottxtRoute: typeof RobotsDottxtRoute
   SelectBranchRoute: typeof SelectBranchRoute
   SitemapDotxmlRoute: typeof SitemapDotxmlRoute
+  StaticBlogRoute: typeof StaticBlogRoute
   TermsRoute: typeof TermsRoute
   ApiUploadRoute: typeof ApiUploadRoute
   DashboardSetupRoute: typeof DashboardSetupRoute
@@ -889,13 +902,6 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/blogs': {
-      id: '/blogs'
-      path: '/blogs'
-      fullPath: '/blogs'
-      preLoaderRoute: typeof BlogsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/contact': {
@@ -940,6 +946,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof NewRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/next': {
+      id: '/next'
+      path: '/next'
+      fullPath: '/next'
+      preLoaderRoute: typeof NextRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/pos': {
       id: '/pos'
       path: '/pos'
@@ -973,6 +986,13 @@ declare module '@tanstack/react-router' {
       path: '/sitemap.xml'
       fullPath: '/sitemap.xml'
       preLoaderRoute: typeof SitemapDotxmlRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/static-blog': {
+      id: '/static-blog'
+      path: '/static-blog'
+      fullPath: '/static-blog'
+      preLoaderRoute: typeof StaticBlogRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/terms': {
@@ -1583,18 +1603,19 @@ const RRestaurantSlugRouteWithChildren = RRestaurantSlugRoute._addFileChildren(
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
-  BlogsRoute: BlogsRoute,
   ContactRoute: ContactRoute,
   DashboardRoute: DashboardRouteWithChildren,
   DeniedRoute: DeniedRoute,
   KitchenRoute: KitchenRoute,
   LoginRoute: LoginRoute,
   NewRoute: NewRoute,
+  NextRoute: NextRoute,
   PosRoute: PosRouteWithChildren,
   PrivacyRoute: PrivacyRoute,
   RobotsDottxtRoute: RobotsDottxtRoute,
   SelectBranchRoute: SelectBranchRoute,
   SitemapDotxmlRoute: SitemapDotxmlRoute,
+  StaticBlogRoute: StaticBlogRoute,
   TermsRoute: TermsRoute,
   ApiUploadRoute: ApiUploadRoute,
   DashboardSetupRoute: DashboardSetupRoute,

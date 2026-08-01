@@ -203,12 +203,16 @@
   "unable_save_category": "Unable to save category.",
   "category_name_required": "Category name is required.",
   "customer_details": "Customer details",
-  "customer_details_hint": "Only a name is required.",
+  "customer_details_hint": "Add a name and at least a phone number or email. Phone is the preferred customer identifier.",
   "full_name": "Full name",
   "notes": "Notes",
   "notes_placeholder": "Preferences, allergies, or context…",
   "customer_name_required": "Customer name is required.",
   "valid_email_required": "Enter a valid email address.",
+  "customer_contact_required": "Enter a phone number or email address.",
+  "sort_by": "Sort by",
+  "latest_edited": "Latest edited",
+  "name_a_z": "Name A–Z",
   "unable_save_customer": "Unable to save customer.",
   "customer_directory": "Customer directory",
   "customer_directory_description": "Keep contact details and notes in one simple place.",
@@ -223,6 +227,15 @@
   "customer_saved": "Customer saved",
   "customer_created": "Customer created",
   "customer_deleted": "Customer deleted",
+  "edit_customer": "Edit customer",
+  "ban_customer": "Ban customer",
+  "unban_customer": "Unban customer",
+  "banned_customer": "Banned",
+  "customer_banned": "Customer banned",
+  "customer_unbanned": "Customer unbanned",
+  "ban_customer_description": "Banned customers cannot be attached to new orders or order online.",
+  "delete_customer_blocked_orders": "Customers with pending or existing orders cannot be deleted. Ban this customer instead.",
+  "cashier_delete_customer_hint": "Cashiers can delete only customers they created, and only before the customer has any orders.",
   "delete_customer": "Delete customer",
   "delete_customer_description": "Permanently remove this customer record.",
   "customer_balance_updated": "Customer balance updated",
@@ -332,6 +345,22 @@
   "new_branch": "New branch",
   "save_branch": "Save branch",
   "branch_name": "Branch name",
+  "branch_disabled": "Branch disabled",
+  "branch_disabled_description": "This branch is frozen. Storefront, POS, display links, and admin operations cannot access it.",
+  "branch_financial_history_hint": "Historical reports and expense records remain available as read-only financial history.",
+  "branch_enabled": "Branch enabled.",
+  "branch_disabled_success": "Branch disabled.",
+  "branch_deleted": "Branch permanently deleted.",
+  "enable_branch": "Enable branch",
+  "disable_branch": "Disable branch",
+  "disable_branch_description": "Freeze this branch and immediately block storefront, POS, display, API, and admin access. Historical financial reporting remains read-only.",
+  "delete_branch": "Delete branch",
+  "delete_branch_description": "Permanently delete this branch, its orders, and financial records. Shared items and categories are kept and only unlinked from this branch.",
+  "primary_branch_delete_hint": "Choose another primary branch before deleting this one.",
+  "unable_update_branch_status": "Unable to update branch status.",
+  "unable_delete_branch": "Unable to delete branch.",
+  "financial_history": "Financial history",
+  "read_only_financial_history": "Read-only financial history",
   "primary": "Primary",
   "tracks_stock": "Tracks stock",
   "no_stock_tracking": "No stock tracking",
@@ -642,6 +671,10 @@
   "adjustable_pos_price_hint": "Allow cashiers to override this item's price in the POS.",
   "opening_hours": "Opening hours",
   "opening_hours_hint": "Set when each branch is open. These hours are also shown to customers.",
+  "time_zone": "Time zone",
+  "time_format": "Time format",
+  "twelve_hour": "12 hour",
+  "twenty_four_hour": "24 hour",
   "same_hours_all_branches": "Use the same hours for every branch",
   "same_hours_all_branches_hint": "Changing shared hours updates every current branch.",
   "closed": "Closed",
@@ -739,12 +772,14 @@
   "revoked": "Revoked",
   "invalid_display_link": "Display unavailable",
   "invalid_display_link_hint": "This link is invalid, has been revoked, or is no longer available.",
-  "live": "Live",
+	"live": "Live",
+	"connection_lost": "Connection lost",
   "updated_just_now": "Updated just now",
   "waiting_for_orders": "Waiting for orders",
   "waiting_for_orders_hint": "New kitchen orders will appear here automatically.",
   "start_cooking": "Start cooking",
   "mark_ready": "Mark ready",
+  "back_to_cooking": "Back to cooking",
   "recall_order": "Recall",
   "send_back": "Send back",
   "order_recalled": "Order recalled to cooking.",
@@ -761,7 +796,6 @@
   "orders_will_appear": "Your order number will appear here",
   "exit_kitchen": "Exit kitchen",
   "refreshing": "Refreshing…",
-  "display_read_only": "Read-only public display",
   "select_branch": "Select branch",
   "choose_work_location": "Choose your location",
   "choose_work_location_hint": "Select the location you are working with. We will use your previous choice next time.",
@@ -1004,7 +1038,16 @@
   "copy_menu_link": "Copy menu link",
   "copied": "Copied",
   "menu_qr_public_hint": "Menu QR codes are public and do not grant access to restaurant administration.",
-  "display_link_bearer_warning": "Anyone with a display link or its QR code can open that display. Revoke links that are no longer in use.",
+  "display_link_bearer_warning": "Each display also requires its password. Changing the password or deleting the link signs out every connected screen.",
+  "display_password": "Display password",
+  "display_password_hint": "Enter the password provided by the restaurant administrator.",
+  "display_password_login": "Unlock display",
+  "display_password_changed": "Display password changed. Existing display sessions were signed out.",
+	"display_password_requirement": "Use 8 to 32 characters.",
+  "change_display_password": "Change password",
+  "show_password": "Show password",
+  "hide_password": "Hide password",
+  "copy_password": "Copy password",
   "setup_welcome": "Welcome to Jiko",
   "setup_restaurant_description": "Start with the basics. You can add items and build your menu immediately afterwards.",
   "restaurant_details_public_description": "This information appears on your public restaurant page.",
@@ -1355,6 +1398,28 @@
   ,"contact_error": "Unable to send your message. Please try again."
   ,"human_verification": "Human verification"
   ,"human_verification_required": "Complete the human verification to continue."
-  ,"human_verification_failed": "Human verification failed. Please try again.",
-  "pre_launch_login_attempt": "We know you're eager to try out the platform and so are we ;). Jiko will be launching soon - Join the wait list to be informed!"
+  ,"human_verification_failed": "Human verification failed. Please try again."
+  ,"guest_checkout": "Guest dine-in checkout"
+  ,"guest_checkout_description": "Choose Dine in and select your table to order without an account. Takeaway and delivery require phone verification."
+  ,"delete_display_link_confirm": "Delete this display link? The screen will lose access immediately and the link cannot be recovered."
+  ,"deleted": "Deleted"
+  ,"delete_all": "Delete all"
+  ,"storefront_colors": "Storefront colors"
+  ,"storefront_colors_description": "Choose the main brand and accent colors customers see on your menu storefront."
+  ,"storefront_brand_color": "Brand color"
+  ,"storefront_accent_color": "Accent color"
+  ,"sales_reconciliation": "Sales reconciliation"
+  ,"sales_reconciliation_description": "Gross sales minus discounts and refunds should equal the amount recorded as collected. Tax is then removed to show net revenue."
+  ,"expected_collected": "Expected collected"
+  ,"recorded_collected": "Recorded collected"
+  ,"sales_reconciliation_mismatch": "Recorded sales differ from the expected amount by {amount}. Review the orders in this period."
+  ,"payment_records_balanced": "Payment records match collected sales."
+  ,"payment_reconciliation_mismatch": "Payment records differ from collected sales by {amount}. Some payments may be missing or recorded incorrectly."
+  ,"branch_item_availability_description": "Assign the item, then control whether customers can order it at each location."
+  ,"offer_at_branch": "Offer at this branch"
+  ,"offer_at_branch_hint": "Assign this item to the location."
+  ,"branch_stock_status": "Branch stock status"
+  ,"available_for_ordering": "Available for ordering"
+  ,"out_of_stock_at_location": "Out of stock at this location"
+  ,"pre_launch_login_attempt": "We know you're eager to try out the platform and so are we ;). Jiko will be launching soon - Join the wait list to be informed!"
 }

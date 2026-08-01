@@ -4,6 +4,7 @@ import {
 	apiPermissions,
 	configuredItemPrice,
 	configuredItemPricing,
+	customerIdentityKeys,
 	customerOrderCancellationAvailability,
 	datedOrderReference,
 	expenseClassification,
@@ -15,13 +16,15 @@ import {
 	isOrderLocked,
 	itemRefundAllocation,
 	loyaltyAward,
+	nextCashierKitchenState,
 	nextOrderWorkflowState,
 	normalizeCustomerPhone,
-	orderDateInTimeZone,
+	orderDateUtc,
 	orderDisplayName,
 	orderReference,
 	partialRefundState,
 	permissionsForRole,
+	preferredPosPaymentKey,
 	roleHasPermission,
 	posOrderTotals,
 	registerCashSummary,
@@ -63,6 +66,7 @@ import {
 	openingHoursLabel,
 	openingHoursSchema,
 	openingStateAt,
+	timeZoneSchema,
 } from './opening-hours.ts';
 import { toCursorPage } from './pagination.ts';
 import { generatePosPin, isValidPosPin } from './pos-pin.ts';
@@ -239,6 +243,45 @@ describe('customer phone identity', () => {
 		assert.equal(normalizeCustomerPhone('00252-61-234-5678'), '+252612345678');
 		assert.equal(normalizeCustomerPhone('061 234 5678'), '0612345678');
 		assert.throws(() => normalizeCustomerPhone('123'));
+	});
+
+	it('prefers phone and falls back to normalized email', () => {
+		assert.deepEqual(
+			customerIdentityKeys({
+				phone: '+252 61 234 5678',
+				email: ' Person@Example.COM ',
+			}),
+			{
+				phone: '+252 61 234 5678',
+				email: 'person@example.com',
+				phoneKey: '+252612345678',
+				emailKey: null,
+			},
+		);
+		assert.deepEqual(
+			customerIdentityKeys({ phone: '', email: ' Person@Example.COM ' }),
+			{
+				phone: '',
+				email: 'person@example.com',
+				phoneKey: null,
+				emailKey: 'person@example.com',
+			},
+		);
+		assert.throws(() => customerIdentityKeys({ phone: ' ', email: ' ' }));
+	});
+});
+
+describe('POS payment preference', () => {
+	const methods = [
+		{ key: 'cash', method: 'cash', paymentAccountId: null },
+		{ key: 'evc:a', method: 'evc_plus', paymentAccountId: 'a' },
+		{ key: 'evc:b', method: 'evc_plus', paymentAccountId: 'b' },
+	];
+
+	it('restores the exact online account and maps pay-at-counter to cash', () => {
+		assert.equal(preferredPosPaymentKey(methods, 'evc_plus', 'b'), 'evc:b');
+		assert.equal(preferredPosPaymentKey(methods, 'pay_at_counter'), 'cash');
+		assert.equal(preferredPosPaymentKey(methods, 'unknown'), null);
 	});
 });
 
@@ -657,6 +700,45 @@ describe('POS order rules', () => {
 		);
 	});
 
+	it('lets cashiers move cooking orders to ready and back, but never undo served', () => {
+		assert.deepEqual(
+			nextCashierKitchenState({
+				orderStatus: 'open',
+				paymentStatus: 'paid',
+				kitchenStatus: 'cooking',
+				nextKitchenStatus: 'done',
+			}),
+			{ status: 'completed', kitchenStatus: 'done' },
+		);
+		assert.deepEqual(
+			nextCashierKitchenState({
+				orderStatus: 'completed',
+				paymentStatus: 'paid',
+				kitchenStatus: 'done',
+				nextKitchenStatus: 'cooking',
+			}),
+			{ status: 'open', kitchenStatus: 'cooking' },
+		);
+		assert.throws(
+			() =>
+				nextCashierKitchenState({
+					orderStatus: 'served',
+					paymentStatus: 'paid',
+					kitchenStatus: 'done',
+					nextKitchenStatus: 'cooking',
+				}),
+			/Served orders are final/,
+		);
+		assert.throws(() =>
+			nextCashierKitchenState({
+				orderStatus: 'open',
+				paymentStatus: 'paid',
+				kitchenStatus: 'done',
+				nextKitchenStatus: 'to_cook',
+			}),
+		);
+	});
+
 	it('calculates subtotal, fixed and percentage discounts without negatives', () => {
 		assert.deepEqual(
 			posOrderTotals(
@@ -969,13 +1051,10 @@ describe('POS order rules', () => {
 		);
 	});
 
-	it('uses the restaurant time zone for daily sequence dates', () => {
+	it('uses UTC for daily sequence dates', () => {
 		assert.equal(
-			orderDateInTimeZone(
-				new Date('2026-07-25T21:30:00.000Z'),
-				'Africa/Mogadishu',
-			),
-			'2026-07-26',
+			orderDateUtc(new Date('2026-07-25T21:30:00.000Z')),
+			'2026-07-25',
 		);
 	});
 });
@@ -1063,7 +1142,7 @@ describe('financial reporting rules', () => {
 				grossSales: 1000,
 				discounts: 100,
 				refunds: 400,
-				netCollected: 600,
+				netCollected: 500,
 				netTax: 30,
 				customersServed: 1,
 				refundedOrders: 1,
@@ -1073,13 +1152,36 @@ describe('financial reporting rules', () => {
 			expenses: expenseTotals([{ category: 'utilities', amount: 100 }]),
 		});
 
-		assert.equal(summary.netRevenue, 570);
+		assert.equal(summary.netRevenue, 470);
+		assert.equal(summary.salesAfterDiscounts, 900);
+		assert.equal(summary.expectedNetCollected, 500);
+		assert.equal(summary.salesReconciliationDifference, 0);
 		assert.equal(summary.costOfGoodsSold, 300);
-		assert.equal(summary.grossProfit, 270);
-		assert.equal(summary.operatingProfit, 170);
-		assert.equal(summary.averageOrderValue, 600);
-		assert.equal(summary.grossMarginPercentage, 47.37);
-		assert.equal(summary.operatingMarginPercentage, 29.82);
+		assert.equal(summary.grossProfit, 170);
+		assert.equal(summary.operatingProfit, 70);
+		assert.equal(summary.averageOrderValue, 500);
+		assert.equal(summary.grossMarginPercentage, 36.17);
+		assert.equal(summary.operatingMarginPercentage, 14.89);
+	});
+
+	it('surfaces inconsistent stored sales instead of hiding the mismatch', () => {
+		const summary = financialSummary({
+			row: {
+				orderCount: 1,
+				grossSales: 1000,
+				discounts: 100,
+				refunds: 400,
+				netCollected: 600,
+				netTax: 30,
+				customersServed: 0,
+				refundedOrders: 1,
+			},
+			costOfGoodsSold: 0,
+			expenses: expenseTotals([]),
+		});
+
+		assert.equal(summary.expectedNetCollected, 500);
+		assert.equal(summary.salesReconciliationDifference, 100);
 	});
 
 	it('fills missing dates and nets item-return COGS per day', () => {
@@ -1197,8 +1299,21 @@ describe('opening hours rules', () => {
 			'08:00–22:00',
 		);
 		assert.equal(
+			openingHoursLabel(
+				{ closed: false, open: '08:00', close: '22:00' },
+				'12h',
+				'en',
+			),
+			'8:00 AM–10:00 PM',
+		);
+		assert.equal(
 			openingHoursLabel({ closed: true, open: '08:00', close: '22:00' }),
 			'Closed',
 		);
+	});
+
+	it('accepts only valid IANA time zones', () => {
+		assert.equal(timeZoneSchema.parse('Europe/Stockholm'), 'Europe/Stockholm');
+		assert.throws(() => timeZoneSchema.parse('Sweden/Definitely-Not-A-Zone'));
 	});
 });

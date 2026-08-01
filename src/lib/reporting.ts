@@ -31,8 +31,11 @@ export type FinancialSummary = {
 	orderCount: number;
 	grossSales: number;
 	discounts: number;
+	salesAfterDiscounts: number;
 	refunds: number;
 	netCollected: number;
+	expectedNetCollected: number;
+	salesReconciliationDifference: number;
 	netTax: number;
 	netRevenue: number;
 	grossCostOfGoodsSold: number;
@@ -139,8 +142,10 @@ export function financialSummary({
 	const orderCount = reportNumber(row?.orderCount);
 	const grossSales = reportNumber(row?.grossSales);
 	const discounts = reportNumber(row?.discounts);
+	const salesAfterDiscounts = grossSales - discounts;
 	const refunds = reportNumber(row?.refunds);
 	const netCollected = reportNumber(row?.netCollected);
+	const expectedNetCollected = salesAfterDiscounts - refunds;
 	const netTax = reportNumber(row?.netTax);
 	const netRevenue = netCollected - netTax;
 	const cogs = costOfGoodsSoldSummary(costOfGoodsSold, returnedCostOfGoodsSold);
@@ -152,8 +157,11 @@ export function financialSummary({
 		orderCount,
 		grossSales,
 		discounts,
+		salesAfterDiscounts,
 		refunds,
 		netCollected,
+		expectedNetCollected,
+		salesReconciliationDifference: netCollected - expectedNetCollected,
 		netTax,
 		netRevenue,
 		grossCostOfGoodsSold: cogs.gross,

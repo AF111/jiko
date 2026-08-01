@@ -18,14 +18,17 @@ import {
 	UtensilsCrossed,
 	X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { BlurHashPlaceholder } from '#/components/blurhash-placeholder';
 import { CustomerCheckout } from '#/components/storefront/customer-checkout';
+import { ResponsiveImage } from '#/components/responsive-image';
 import { getPublicMenu } from '#/data/restaurants.functions';
 import {
 	configuredItemPrice,
 	updateVariantSelection,
 } from '#/lib/business-rules';
 import { selectionFeedback } from '#/lib/feedback';
+import { imageVariantUrl } from '#/lib/image-variants';
 import { m } from '#/paraglide/messages';
 
 export const Route = createFileRoute('/r/$restaurantSlug/menu')({
@@ -49,6 +52,9 @@ export const Route = createFileRoute('/r/$restaurantSlug/menu')({
 			},
 		],
 	}),
+	pendingMs: 0,
+	pendingMinMs: 300,
+	pendingComponent: PublicMenuPending,
 	component: PublicMenuPage,
 });
 
@@ -64,6 +70,35 @@ type CartLine = {
 	quantity: number;
 	unitPrice: number;
 };
+
+function PublicMenuPending() {
+	const restaurant = parentRoute.useLoaderData();
+	const market = restaurant.storefrontStyle === 'market';
+	return (
+		<div
+			className={`mx-auto px-4 py-5 pb-32 ${
+				market ? 'max-w-7xl sm:px-6 lg:px-10 lg:py-10' : 'max-w-6xl'
+			}`}
+			aria-busy="true"
+		>
+			<span className="sr-only">{m.please_wait()}</span>
+			<MenuToolbarSkeleton market={market} />
+			{market ? (
+				<div className="mt-8 lg:grid lg:grid-cols-[12rem_minmax(0,1fr)] lg:gap-8">
+					<aside className="hidden animate-pulse lg:block">
+						<div className="h-3 w-20 rounded bg-ui-border/50" />
+						<div className="mt-4 h-9 rounded-ui bg-ui-border/55" />
+						<div className="mt-2 h-9 rounded-ui bg-ui-border/45" />
+						<div className="mt-2 h-9 rounded-ui bg-ui-border/45" />
+					</aside>
+					<MenuItemsSkeleton market />
+				</div>
+			) : (
+				<MenuItemsSkeleton market={false} />
+			)}
+		</div>
+	);
+}
 
 function PublicMenuPage() {
 	const data = Route.useLoaderData();
@@ -88,6 +123,9 @@ function PublicMenuPage() {
 					item.description.toLowerCase().includes(query)),
 		);
 	}, [categoryId, data, search]);
+	const selectedCategory = data.categories.find(
+		(category) => category.id === categoryId,
+	);
 	const formatPrice = (price: number) =>
 		new Intl.NumberFormat(undefined, {
 			style: 'currency',
@@ -164,14 +202,21 @@ function PublicMenuPage() {
 						</div>
 					</aside>
 				)}
-				<MenuItemsGrid
-					items={filtered}
-					data={data}
-					market={market}
-					formatPrice={formatPrice}
-					onCustomize={setCustomizing}
-					onAdd={addLine}
-				/>
+				<div>
+					{selectedCategory?.description && (
+						<p className="mb-4 max-w-3xl text-sm leading-6 text-muted">
+							{selectedCategory.description}
+						</p>
+					)}
+					<MenuItemsGrid
+						items={filtered}
+						data={data}
+						market={market}
+						formatPrice={formatPrice}
+						onCustomize={setCustomizing}
+						onAdd={addLine}
+					/>
+				</div>
 			</div>
 
 			<p className="mt-10 text-center text-xs text-muted">
@@ -280,16 +325,20 @@ function MenuToolbar({
 						<Clock3 size={13} />
 						{data.branch.openState.isOpen ? m.open_now() : m.closed_now()}
 					</span>
-					<h2
-						className={
-							market
-								? 'mt-4 font-display text-3xl font-bold sm:text-4xl'
-								: 'mt-3 text-xl font-bold'
-						}
+					{data.branches.length > 1 && (
+						<h2
+							className={
+								market
+									? 'mt-4 font-display text-3xl font-bold sm:text-4xl'
+									: 'mt-3 text-xl font-bold'
+							}
+						>
+							{data.branch.name}
+						</h2>
+					)}
+					<p
+						className={`${data.branches.length > 1 ? 'mt-1' : 'mt-3'} flex items-start gap-2 text-sm text-muted`}
 					>
-						{data.branch.name}
-					</h2>
-					<p className="mt-1 flex items-start gap-2 text-sm text-muted">
 						<MapPin size={15} className="mt-0.5 shrink-0 text-brand" />
 						{data.branch.address || data.restaurant.name}
 					</p>
@@ -338,6 +387,52 @@ function MenuToolbar({
 						activeId={categoryId}
 						onChange={onCategoryChange}
 					/>
+				</div>
+			</div>
+		</section>
+	);
+}
+
+function MenuToolbarSkeleton({ market }: { market: boolean }) {
+	return (
+		<section
+			className={
+				market
+					? 'border-b border-ui-border pb-7'
+					: 'overflow-hidden rounded-ui border border-ui-border bg-surface shadow-sm'
+			}
+			aria-hidden="true"
+		>
+			<div
+				className={`grid gap-4 ${
+					market
+						? 'lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-end'
+						: 'p-4 sm:p-5 lg:grid-cols-[minmax(0,1fr)_18rem] lg:items-end'
+				}`}
+			>
+				<div className="animate-pulse">
+					<div className="h-6 w-24 rounded-ui bg-ui-border/60" />
+					<div className="mt-4 h-5 w-48 rounded bg-ui-border/70" />
+					<div className="mt-2 h-4 w-64 max-w-full rounded bg-ui-border/50" />
+				</div>
+			</div>
+			<div
+				className={
+					market
+						? 'mt-6'
+						: 'border-t border-ui-border bg-surface-muted p-3 sm:p-4'
+				}
+			>
+				<div className="h-11 animate-pulse rounded-ui bg-ui-border/55" />
+				<div className="mt-3 flex gap-2 overflow-hidden">
+					{['all', 'one', 'two', 'three'].map((id, index) => (
+						<div
+							key={id}
+							className={`h-9 shrink-0 animate-pulse rounded-ui bg-ui-border/50 ${
+								index === 0 ? 'w-16' : 'w-24'
+							}`}
+						/>
+					))}
 				</div>
 			</div>
 		</section>
@@ -411,74 +506,262 @@ function MenuItemsGrid({
 				market ? 'sm:grid-cols-2 xl:grid-cols-3' : 'mt-5 lg:grid-cols-2'
 			}`}
 		>
-			{items.map((item, index) => {
-				const groups = data.variantGroups.filter(
-					(group) => group.itemId === item.id,
-				);
-				return (
-					<motion.article
-						key={item.id}
-						initial={{ opacity: 0, y: 8 }}
-						animate={{ opacity: 1, y: 0 }}
-						transition={{ delay: Math.min(index * 0.025, 0.2) }}
-						className={`group overflow-hidden rounded-ui border border-ui-border bg-surface shadow-sm transition hover:border-ui-border-strong hover:shadow-md ${
+			{items.map((item, index) => (
+				<MenuItemCard
+					key={item.id}
+					item={item}
+					index={index}
+					data={data}
+					market={market}
+					formatPrice={formatPrice}
+					onCustomize={onCustomize}
+					onAdd={onAdd}
+				/>
+			))}
+		</div>
+	);
+}
+
+function MenuItemCard({
+	item,
+	index,
+	data,
+	market,
+	formatPrice,
+	onCustomize,
+	onAdd,
+}: {
+	item: MenuItem;
+	index: number;
+	data: PublicMenu;
+	market: boolean;
+	formatPrice: (price: number) => string;
+	onCustomize: (item: MenuItem) => void;
+	onAdd: (
+		item: MenuItem,
+		selectedVariants: MenuVariant[],
+		quantity: number,
+	) => void;
+}) {
+	const [imageSettled, setImageSettled] = useState(!item.imageUrl);
+	const groups = data.variantGroups.filter((group) => group.itemId === item.id);
+	return (
+		<div className="relative min-h-full">
+			<motion.article
+				initial={{ opacity: 0, y: 8 }}
+				animate={{ opacity: 1, y: 0 }}
+				transition={{ delay: Math.min(index * 0.025, 0.2) }}
+				className={`group h-full overflow-hidden rounded-ui border border-ui-border bg-surface shadow-sm transition hover:border-ui-border-strong hover:shadow-md ${
+					market
+						? 'flex min-h-full flex-col'
+						: 'grid min-h-36 grid-cols-[minmax(0,1fr)_7.5rem] sm:grid-cols-[minmax(0,1fr)_9rem]'
+				} ${imageSettled ? '' : 'invisible'}`}
+			>
+				<div className="flex min-w-0 flex-1 flex-col p-4">
+					<h3
+						className={
 							market
-								? 'flex min-h-full flex-col'
-								: 'grid min-h-36 grid-cols-[minmax(0,1fr)_7.5rem] sm:grid-cols-[minmax(0,1fr)_9rem]'
+								? 'font-display text-lg font-bold leading-snug'
+								: 'font-bold leading-snug'
+						}
+					>
+						{item.name}
+					</h3>
+					{item.description && (
+						<p className="mt-1.5 line-clamp-2 text-sm leading-5 text-muted">
+							{item.description}
+						</p>
+					)}
+					<div className="mt-auto flex items-end justify-between gap-3 pt-4">
+						<span className="font-mono text-sm font-bold">
+							{formatPrice(item.salePrice)}
+						</span>
+						<ItemOrderAction
+							item={item}
+							hasOptions={groups.length > 0}
+							orderingOpen={data.branch.openState.isOpen}
+							prebookingAvailable={Boolean(data.ordering.nextOpeningAt)}
+							onAdd={() =>
+								groups.length ? onCustomize(item) : onAdd(item, [], 1)
+							}
+						/>
+					</div>
+				</div>
+				{item.imageUrl ? (
+					<MenuItemImage
+						item={item}
+						market={market}
+						onSettled={() => setImageSettled(true)}
+					/>
+				) : (
+					<div
+						className={`grid place-items-center bg-surface-muted text-brand ${
+							market ? 'order-first h-44 w-full' : 'min-h-36'
 						}`}
 					>
-						<div className="flex min-w-0 flex-1 flex-col p-4">
-							<h3
-								className={
-									market
-										? 'font-display text-lg font-bold leading-snug'
-										: 'font-bold leading-snug'
-								}
-							>
-								{item.name}
-							</h3>
-							{item.description && (
-								<p className="mt-1.5 line-clamp-2 text-sm leading-5 text-muted">
-									{item.description}
-								</p>
-							)}
-							<div className="mt-auto flex items-end justify-between gap-3 pt-4">
-								<span className="font-mono text-sm font-bold">
-									{formatPrice(item.salePrice)}
-								</span>
-								<ItemOrderAction
-									item={item}
-									hasOptions={groups.length > 0}
-									orderingOpen={data.branch.openState.isOpen}
-									prebookingAvailable={Boolean(data.ordering.nextOpeningAt)}
-									onAdd={() =>
-										groups.length ? onCustomize(item) : onAdd(item, [], 1)
-									}
-								/>
-							</div>
-						</div>
-						{item.imageUrl ? (
-							<img
-								src={item.imageUrl}
-								alt={item.name}
-								className={
-									market
-										? 'order-first h-44 w-full object-cover'
-										: 'size-full min-h-36 object-cover'
-								}
-							/>
-						) : (
-							<div
-								className={`grid place-items-center bg-surface-muted text-brand ${
-									market ? 'order-first h-44 w-full' : 'min-h-36'
-								}`}
-							>
-								<UtensilsCrossed size={25} />
-							</div>
-						)}
-					</motion.article>
-				);
-			})}
+						<UtensilsCrossed size={25} />
+					</div>
+				)}
+			</motion.article>
+			{!imageSettled && (
+				<MenuItemSkeletonCard
+					market={market}
+					blurHash={item.imageBlurHash}
+					className="absolute inset-0"
+				/>
+			)}
+		</div>
+	);
+}
+
+function MenuItemImage({
+	item,
+	market,
+	onSettled,
+}: {
+	item: MenuItem;
+	market: boolean;
+	onSettled: () => void;
+}) {
+	const [loaded, setLoaded] = useState(false);
+	const [failed, setFailed] = useState(false);
+	const frameRef = useRef<HTMLDivElement>(null);
+	const backdropUrl = item.imageUrl
+		? (imageVariantUrl(item.imageUrl, 160) ?? item.imageUrl)
+		: '';
+	const frameClass = market
+		? 'order-first h-44 w-full'
+		: 'min-h-36 sm:min-h-36';
+	useEffect(() => {
+		const image = frameRef.current?.querySelector<HTMLImageElement>(
+			'[data-menu-item-foreground]',
+		);
+		if (!image?.complete) return;
+		if (image.naturalWidth > 0) {
+			setLoaded(true);
+			onSettled();
+		} else {
+			setFailed(true);
+			onSettled();
+		}
+	}, [onSettled]);
+	return (
+		<div
+			ref={frameRef}
+			className={`relative overflow-hidden bg-surface-muted ${frameClass}`}
+			aria-busy={!loaded && !failed}
+		>
+			<BlurHashPlaceholder
+				hash={item.imageBlurHash}
+				className="absolute inset-0 size-full scale-110 bg-surface-muted object-cover"
+			/>
+			{backdropUrl && (
+				<img
+					src={backdropUrl}
+					alt=""
+					aria-hidden="true"
+					loading="lazy"
+					decoding="async"
+					className={`absolute inset-0 size-full scale-110 object-cover blur-xl transition-opacity duration-300 ${
+						loaded ? 'opacity-65' : 'opacity-0'
+					}`}
+				/>
+			)}
+			{failed ? (
+				<div className="absolute inset-0 z-10 grid place-items-center bg-surface-muted text-brand">
+					<UtensilsCrossed size={25} />
+				</div>
+			) : (
+				<ResponsiveImage
+					data-menu-item-foreground=""
+					src={item.imageUrl ?? ''}
+					imageSlot="item-menu"
+					sizes={
+						market
+							? '(min-width: 1280px) 22vw, (min-width: 640px) 45vw, 100vw'
+							: '(min-width: 1024px) 18rem, 40vw'
+					}
+					alt={item.name}
+					loading="lazy"
+					decoding="async"
+					onLoad={() => {
+						setLoaded(true);
+						onSettled();
+					}}
+					onError={() => {
+						setFailed(true);
+						onSettled();
+					}}
+					className="absolute inset-0 z-10 size-full object-contain"
+				/>
+			)}
+		</div>
+	);
+}
+
+function MenuItemSkeletonCard({
+	market,
+	blurHash,
+	className = '',
+}: {
+	market: boolean;
+	blurHash?: string | null;
+	className?: string;
+}) {
+	return (
+		<div
+			className={`overflow-hidden rounded-ui border border-ui-border bg-surface shadow-sm ${
+				market
+					? 'flex min-h-full flex-col'
+					: 'grid min-h-36 grid-cols-[minmax(0,1fr)_7.5rem] sm:grid-cols-[minmax(0,1fr)_9rem]'
+			} ${className}`}
+			aria-hidden="true"
+		>
+			<div className="flex min-w-0 flex-1 animate-pulse flex-col p-4">
+				<div className="h-5 w-2/3 rounded bg-ui-border/70" />
+				<div className="mt-3 h-3 w-full rounded bg-ui-border/50" />
+				<div className="mt-2 h-3 w-4/5 rounded bg-ui-border/50" />
+				<div className="mt-auto flex items-end justify-between gap-3 pt-5">
+					<div className="h-4 w-20 rounded bg-ui-border/70" />
+					<div className="h-9 w-20 rounded-ui bg-ui-border/60" />
+				</div>
+			</div>
+			<div
+				className={`relative overflow-hidden bg-surface-muted ${
+					market ? 'order-first h-44 w-full' : 'min-h-36'
+				}`}
+			>
+				{blurHash ? (
+					<BlurHashPlaceholder
+						hash={blurHash}
+						className="absolute inset-0 size-full scale-110 object-cover"
+					/>
+				) : (
+					<div className="absolute inset-0 animate-pulse bg-ui-border/50" />
+				)}
+			</div>
+		</div>
+	);
+}
+
+function MenuItemsSkeleton({ market }: { market: boolean }) {
+	return (
+		<div
+			className={`grid items-start gap-3 ${
+				market ? 'sm:grid-cols-2 xl:grid-cols-3' : 'mt-5 lg:grid-cols-2'
+			}`}
+			aria-hidden="true"
+		>
+			{[
+				'menu-skeleton-1',
+				'menu-skeleton-2',
+				'menu-skeleton-3',
+				'menu-skeleton-4',
+				'menu-skeleton-5',
+				'menu-skeleton-6',
+			].map((skeletonId) => (
+				<MenuItemSkeletonCard key={skeletonId} market={market} />
+			))}
 		</div>
 	);
 }
@@ -496,14 +779,11 @@ function ItemOrderAction({
 	prebookingAvailable: boolean;
 	onAdd: () => void;
 }) {
-	const unavailable =
-		!item.isAvailable || (item.trackInventory && item.isOutOfStock);
+	const unavailable = !item.isAvailable || item.isOutOfStock;
 	if (unavailable)
 		return (
 			<span className="text-xs font-bold text-muted">
-				{item.trackInventory && item.isOutOfStock
-					? m.out_of_stock()
-					: m.unavailable()}
+				{item.isOutOfStock ? m.out_of_stock() : m.unavailable()}
 			</span>
 		);
 	if (!item.onlineOrderingEnabled)

@@ -147,7 +147,14 @@ export async function requireWorkspace(
 		role = 'cashier';
 	}
 
-	const branches = await accessibleBranches(business, membership);
+	const allBranches = (await accessibleBranches(business, membership)).map(
+		(branch) => ({
+			...branch,
+			timeZone: business.timeZone,
+			timeFormat: business.timeFormat,
+		}),
+	);
+	const branches = allBranches.filter((branch) => !branch.disabledAt);
 	if (!branches.length)
 		throw new ORPCError('FORBIDDEN', {
 			message: NO_BRANCH_ACCESS_MESSAGE,
@@ -170,6 +177,7 @@ export async function requireWorkspace(
 		authenticatedUser,
 		membership,
 		business,
+		allBranches,
 		branches,
 		primaryBranch,
 		activeBranch,

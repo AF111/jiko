@@ -1,4 +1,5 @@
-import { ORPCError, os } from '@orpc/server';
+import { env } from 'cloudflare:workers';
+import { ORPCError } from '@orpc/server';
 import { and, asc, eq, exists, inArray, isNull, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { ulid } from 'ulidx';
@@ -24,20 +25,58 @@ import {
 	storedDiscountValue,
 	toMinorUnits,
 } from '#/lib/business-rules';
+import {
+	categoryEnglishNameExists,
+	itemEnglishNameExists,
+} from '#/lib/catalog-names.server';
 import { writeAuditLogBestEffort } from '#/lib/audit-log.server';
+import { deleteBranchAndOperationalData } from '#/lib/branch-lifecycle.server';
+import { deleteCustomerRecord } from '#/lib/customer-management.server';
+import {
+	assertUniqueCustomerIdentity,
+	customerIdentityValues,
+	throwCustomerIdentityConstraint,
+} from '#/lib/customer-identity.server';
+import { createResponsiveWebpVariants } from '#/lib/image-optimization.server';
+import { supportedImageMimeTypes } from '#/lib/image-file';
+import {
+	ImageUploadError,
+	MAX_IMAGE_UPLOAD_BYTES,
+	storeTenantImage,
+	type ImageStorageScope,
+} from '#/lib/image-storage.server';
 import { localizedTextInput, localizedTextSchema } from '#/lib/localized-text';
 import { storefrontStyleSchema } from '#/lib/storefront-style';
+import { procedure, type ORPCContext } from '../server';
 
-type ApiContext = { headers: Headers };
-const api = os.$context<ApiContext>();
-type Resource =
-	| 'items'
-	| 'categories'
-	| 'discounts'
-	| 'customers'
-	| 'restaurant'
-	| 'branches';
+const api = procedure;
+
+const resources = [
+	'items',
+	'categories',
+	'discounts',
+	'customers',
+	'restaurant',
+	'branches',
+] as const;
+type Resource = (typeof resources)[number];
+const publicImageScopes = ['items', 'categories', 'restaurant'] as const;
+type PublicImageScope = (typeof publicImageScopes)[number];
+const publicImageScopeConfig = {
+	items: { resource: 'items', storageScope: 'items' },
+	categories: { resource: 'categories', storageScope: 'categories' },
+	restaurant: { resource: 'restaurant', storageScope: 'business' },
+} as const satisfies Record<
+	PublicImageScope,
+	{ resource: Resource; storageScope: ImageStorageScope }
+>;
+type ApiKeyMetadata = {
+	restaurantId?: unknown;
+	restaurantIds?: unknown;
+};
+
 const idResult = z.object({ id: z.string() });
+const idInput = z.object({ id: z.string().min(1) });
 const itemResult = z.object({
 	id: z.string(),
 	restaurantId: z.string(),
@@ -48,6 +87,7 @@ const itemResult = z.object({
 	costPrice: z.number(),
 	salePrice: z.number(),
 	imageUrl: z.string().nullable(),
+	imageBlurHash: z.string().nullable(),
 	badge: z.string().nullable(),
 	trackInventory: z.boolean(),
 	stock: z.number(),
@@ -56,16 +96,24 @@ const itemResult = z.object({
 	isOutOfStock: z.boolean(),
 	isAvailable: z.boolean(),
 	sortOrder: z.number(),
-	categoryIds: z.array(z.string()).optional(),
+	updatedAt: z.date(),
+	categoryIds: z.array(z.string()),
+	branchIds: z.array(z.string()),
+	branchAvailability: z.array(
+		z.object({ branchId: z.string(), isAvailable: z.boolean() }),
+	),
 });
 const categoryResult = z.object({
 	id: z.string(),
 	restaurantId: z.string(),
 	name: localizedTextSchema,
+	description: localizedTextSchema,
 	code: z.string(),
 	slug: z.string(),
 	imageUrl: z.string().nullable(),
+	imageBlurHash: z.string().nullable(),
 	sortOrder: z.number(),
+	updatedAt: z.date(),
 });
 const discountResult = z.object({
 	id: z.string(),
@@ -112,6 +160,38 @@ const restaurantResult = z.object({
 	updatedAt: z.date(),
 });
 
+function parseApiKeyRestaurantIds(rawMetadata: unknown) {
+	let metadata: ApiKeyMetadata | null;
+	try {
+		metadata =
+			typeof rawMetadata === 'string'
+				? (JSON.parse(rawMetadata) as ApiKeyMetadata)
+				: (rawMetadata as ApiKeyMetadata | null);
+	} catch {
+		throw new ORPCError('FORBIDDEN', {
+			message: 'API key metadata is invalid',
+		});
+	}
+
+	const isLegacyBusinessWideKey = !Array.isArray(metadata?.restaurantIds);
+	const candidateIds: unknown[] = Array.isArray(metadata?.restaurantIds)
+		? metadata.restaurantIds
+		: [metadata?.restaurantId];
+	const restaurantIds = [
+		...new Set(
+			candidateIds.filter(
+				(value): value is string =>
+					typeof value === 'string' && value.length > 0,
+			),
+		),
+	];
+	if (!restaurantIds.length)
+		throw new ORPCError('FORBIDDEN', {
+			message: 'API key is not assigned to a restaurant',
+		});
+	return { isLegacyBusinessWideKey, restaurantIds };
+}
+
 async function authorize(
 	headers: Headers,
 	resource: Resource,
@@ -122,6 +202,12 @@ async function authorize(
 		throw new ORPCError('UNAUTHORIZED', {
 			message: 'Missing x-api-key header',
 		});
+	const activeBranchId = headers.get('branch-id');
+	if (!activeBranchId)
+		throw new ORPCError('BAD_REQUEST', {
+			message: 'Missing branch-id header',
+		});
+
 	const verified = await auth.api.verifyApiKey({
 		body: {
 			configId: 'restaurant-api',
@@ -133,33 +219,40 @@ async function authorize(
 		throw new ORPCError('UNAUTHORIZED', {
 			message: 'Invalid, expired, or insufficiently scoped API key',
 		});
-	const rawMetadata = verified.key.metadata;
-	let metadata: { restaurantId?: string } | null = null;
-	try {
-		metadata =
-			typeof rawMetadata === 'string'
-				? (JSON.parse(rawMetadata) as { restaurantId?: string })
-				: (rawMetadata as { restaurantId?: string } | null);
-	} catch {
-		throw new ORPCError('FORBIDDEN', {
-			message: 'API key metadata is invalid',
-		});
-	}
-	if (!metadata?.restaurantId)
-		throw new ORPCError('FORBIDDEN', {
-			message: 'API key is not assigned to a restaurant',
-		});
-	const restaurant = await db.query.restaurants.findFirst({
+
+	const { isLegacyBusinessWideKey, restaurantIds: keyRestaurantIds } =
+		parseApiKeyRestaurantIds(verified.key.metadata);
+
+	const activeBranch = await db.query.restaurants.findFirst({
 		where: and(
-			eq(restaurants.id, metadata.restaurantId),
-			isNull(restaurants.parentRestaurantId),
+			eq(restaurants.id, activeBranchId),
+			isNull(restaurants.disabledAt),
 		),
 	});
+	if (!activeBranch)
+		throw new ORPCError('NOT_FOUND', { message: 'Location not found' });
+	const restaurant =
+		activeBranch.parentRestaurantId === null
+			? activeBranch
+			: await db.query.restaurants.findFirst({
+					where: and(
+						eq(restaurants.id, activeBranch.parentRestaurantId),
+						isNull(restaurants.parentRestaurantId),
+					),
+				});
 	if (!restaurant)
 		throw new ORPCError('NOT_FOUND', { message: 'Restaurant not found' });
+	const keyCanAccessActiveBranch = isLegacyBusinessWideKey
+		? keyRestaurantIds.includes(restaurant.id)
+		: keyRestaurantIds.includes(activeBranch.id);
+	if (!keyCanAccessActiveBranch)
+		throw new ORPCError('FORBIDDEN', {
+			message: 'API key is not assigned to this location',
+		});
+
 	const membership = await db.query.restaurantMembers.findFirst({
 		where: and(
-			eq(restaurantMembers.restaurantId, metadata.restaurantId),
+			eq(restaurantMembers.restaurantId, restaurant.id),
 			eq(restaurantMembers.userId, verified.key.referenceId),
 		),
 	});
@@ -175,37 +268,36 @@ async function authorize(
 		.select()
 		.from(restaurants)
 		.where(
-			or(
-				eq(restaurants.id, restaurant.id),
-				eq(restaurants.parentRestaurantId, restaurant.id),
+			and(
+				isNull(restaurants.disabledAt),
+				or(
+					eq(restaurants.id, restaurant.id),
+					eq(restaurants.parentRestaurantId, restaurant.id),
+				),
 			),
-		);
-	let branches = allBusinessBranches;
+		)
+		.orderBy(asc(restaurants.name));
+	const keyRestaurantIdSet = new Set(keyRestaurantIds);
+	let branches = isLegacyBusinessWideKey
+		? allBusinessBranches
+		: allBusinessBranches.filter((branch) => keyRestaurantIdSet.has(branch.id));
 	if (membership && !membership.allBranches) {
 		const assignments = await db
 			.select({ restaurantId: restaurantMemberBranches.restaurantId })
 			.from(restaurantMemberBranches)
 			.where(eq(restaurantMemberBranches.memberId, membership.id));
 		const assignedIds = new Set(assignments.map((row) => row.restaurantId));
-		branches = allBusinessBranches.filter((branch) =>
-			assignedIds.has(branch.id),
-		);
-		if (!branches.length)
-			throw new ORPCError('FORBIDDEN', {
-				message: 'API key owner has no assigned locations',
-			});
+		branches = branches.filter((branch) => assignedIds.has(branch.id));
 	}
-	const primaryBranch =
-		branches.find((branch) => branch.isPrimary) ?? branches[0];
-	if (!primaryBranch)
+	if (!branches.some((branch) => branch.id === activeBranch.id))
 		throw new ORPCError('FORBIDDEN', {
-			message: 'API key owner has no assigned locations',
+			message: 'API key owner no longer has access to this location',
 		});
 	return {
 		restaurant,
 		branches,
 		allBusinessBranches,
-		primaryBranch,
+		activeBranch,
 		hasAllBranchAccess: branches.length === allBusinessBranches.length,
 		actorUserId: verified.key.referenceId,
 		apiKeyId: verified.key.id,
@@ -220,7 +312,7 @@ function assertAllBranchAccess(hasAllBranchAccess: boolean) {
 }
 
 function auditApiMutation(
-	context: ApiContext,
+	context: ORPCContext,
 	authorization: Awaited<ReturnType<typeof authorize>>,
 	input: {
 		action: string;
@@ -233,7 +325,7 @@ function auditApiMutation(
 	return writeAuditLogBestEffort({
 		restaurantId: authorization.restaurant.id,
 		branchId:
-			'branchId' in input ? input.branchId : authorization.primaryBranch.id,
+			'branchId' in input ? input.branchId : authorization.activeBranch.id,
 		actorUserId: authorization.actorUserId,
 		actorType: 'api',
 		action: input.action,
@@ -354,6 +446,13 @@ async function validateCategoryIds(categoryIds: string[], branchIds: string[]) {
 		});
 }
 
+function serializeDiscount<T extends typeof discounts.$inferSelect>(row: T) {
+	return {
+		...row,
+		value: row.type === 'fixed' ? fromMinorUnits(row.value) : row.value,
+	};
+}
+
 const itemBody = z.object({
 	name: localizedTextInput(100),
 	description: localizedTextInput(4000, { englishRequired: false }).default({
@@ -362,8 +461,10 @@ const itemBody = z.object({
 	costPrice: z.number().min(0),
 	salePrice: z.number().min(0),
 	imageUrl: z.string().default(''),
+	imageBlurHash: z.string().max(200).default(''),
 	categoryIds: z.array(z.string()).default([]),
 	branchIds: z.array(z.string()).default([]),
+	unavailableBranchIds: z.array(z.string()).default([]),
 	trackInventory: z.boolean().default(false),
 	stock: z.number().int().min(0).default(0),
 	onlineOrderingEnabled: z.boolean().default(false),
@@ -387,24 +488,41 @@ const listItems = api
 			.from(items)
 			.where(catalogItemAccessCondition(branchIds))
 			.orderBy(asc(items.name));
-		const assignments = rows.length
-			? await db
-					.select()
-					.from(itemCategories)
-					.where(
-						inArray(
-							itemCategories.itemId,
-							rows.map((row) => row.id),
-						),
-					)
-			: [];
+		const rowIds = rows.map((row) => row.id);
+		const [categoryAssignments, branchAssignments] = rowIds.length
+			? await Promise.all([
+					db
+						.select()
+						.from(itemCategories)
+						.where(inArray(itemCategories.itemId, rowIds)),
+					db
+						.select()
+						.from(itemBranches)
+						.where(inArray(itemBranches.itemId, rowIds)),
+				])
+			: [[], []];
 		return rows.map((row) => ({
 			...row,
 			costPrice: fromMinorUnits(row.costPrice),
 			salePrice: fromMinorUnits(row.salePrice),
-			categoryIds: assignments
+			categoryIds: categoryAssignments
 				.filter((entry) => entry.itemId === row.id)
 				.map((entry) => entry.categoryId),
+			branchIds: branchAssignments
+				.filter(
+					(entry) =>
+						entry.itemId === row.id && branchIds.includes(entry.restaurantId),
+				)
+				.map((entry) => entry.restaurantId),
+			branchAvailability: branchAssignments
+				.filter(
+					(entry) =>
+						entry.itemId === row.id && branchIds.includes(entry.restaurantId),
+				)
+				.map((entry) => ({
+					branchId: entry.restaurantId,
+					isAvailable: entry.isAvailable,
+				})),
 		}));
 	});
 const getItem = api
@@ -414,7 +532,7 @@ const getItem = api
 		summary: 'Get item',
 		tags: ['Items'],
 	})
-	.input(z.object({ id: z.string() }))
+	.input(idInput)
 	.output(itemResult)
 	.handler(async ({ context, input }) => {
 		const { branches } = await authorize(context.headers, 'items', 'read');
@@ -423,15 +541,25 @@ const getItem = api
 			branches.map((branch) => branch.id),
 		);
 		if (!row) throw new ORPCError('NOT_FOUND', { message: 'Item not found' });
-		const assignments = await db
-			.select()
-			.from(itemCategories)
-			.where(eq(itemCategories.itemId, row.id));
+		const [categoryAssignments, branchAssignments] = await Promise.all([
+			db.select().from(itemCategories).where(eq(itemCategories.itemId, row.id)),
+			db.select().from(itemBranches).where(eq(itemBranches.itemId, row.id)),
+		]);
+		const accessibleBranchIds = new Set(branches.map((branch) => branch.id));
 		return {
 			...row,
 			costPrice: fromMinorUnits(row.costPrice),
 			salePrice: fromMinorUnits(row.salePrice),
-			categoryIds: assignments.map((entry) => entry.categoryId),
+			categoryIds: categoryAssignments.map((entry) => entry.categoryId),
+			branchIds: branchAssignments
+				.filter((entry) => accessibleBranchIds.has(entry.restaurantId))
+				.map((entry) => entry.restaurantId),
+			branchAvailability: branchAssignments
+				.filter((entry) => accessibleBranchIds.has(entry.restaurantId))
+				.map((entry) => ({
+					branchId: entry.restaurantId,
+					isAvailable: entry.isAvailable,
+				})),
 		};
 	});
 const createItem = api
@@ -446,11 +574,15 @@ const createItem = api
 	.output(idResult)
 	.handler(async ({ context, input }) => {
 		const authorization = await authorize(context.headers, 'items', 'write');
-		const { branches, primaryBranch } = authorization;
+		const { activeBranch, branches } = authorization;
+		if (await itemEnglishNameExists(input.name.en, activeBranch.id))
+			throw new ORPCError('CONFLICT', {
+				message: 'An item with this name already exists in this location',
+			});
 		const allowed = new Set(branches.map((branch) => branch.id));
 		const requestedBranchIds = input.branchIds.length
 			? input.branchIds
-			: [primaryBranch.id];
+			: [activeBranch.id];
 		const branchIds = [...new Set(requestedBranchIds)];
 		if (
 			branchIds.length !== requestedBranchIds.length ||
@@ -458,6 +590,14 @@ const createItem = api
 		)
 			throw new ORPCError('BAD_REQUEST', {
 				message: 'Invalid branch assignment',
+			});
+		const unavailableBranchIds = new Set(input.unavailableBranchIds);
+		if (
+			unavailableBranchIds.size !== input.unavailableBranchIds.length ||
+			input.unavailableBranchIds.some((id) => !branchIds.includes(id))
+		)
+			throw new ORPCError('BAD_REQUEST', {
+				message: 'Invalid branch availability',
 			});
 		await validateCategoryIds(
 			input.categoryIds,
@@ -472,14 +612,15 @@ const createItem = api
 		await db.batch([
 			db.insert(items).values({
 				id,
-				restaurantId: primaryBranch.id,
+				restaurantId: activeBranch.id,
 				categoryId: input.categoryIds[0] ?? null,
 				name: input.name,
-				slug: await uniqueItemSlug(input.name.en, primaryBranch.id),
+				slug: await uniqueItemSlug(input.name.en, activeBranch.id),
 				description: input.description,
 				costPrice: toMinorUnits(input.costPrice),
 				salePrice: toMinorUnits(input.salePrice),
 				imageUrl: input.imageUrl || null,
+				imageBlurHash: input.imageUrl ? input.imageBlurHash || null : null,
 				trackInventory: input.trackInventory,
 				stock: inventory.stock,
 				onlineOrderingEnabled: input.onlineOrderingEnabled,
@@ -504,6 +645,7 @@ const createItem = api
 					restaurantId,
 					trackInventory: input.trackInventory,
 					stock: inventory.stock,
+					isAvailable: !unavailableBranchIds.has(restaurantId),
 				})),
 			),
 		]);
@@ -522,11 +664,11 @@ const updateItem = api
 		summary: 'Update item',
 		tags: ['Items'],
 	})
-	.input(itemBody.extend({ id: z.string() }))
+	.input(itemBody.extend(idInput.shape))
 	.output(idResult)
 	.handler(async ({ context, input }) => {
 		const authorization = await authorize(context.headers, 'items', 'write');
-		const { branches, primaryBranch } = authorization;
+		const { activeBranch, branches } = authorization;
 		const row = await accessibleCatalogItem(
 			input.id,
 			branches.map((branch) => branch.id),
@@ -536,10 +678,14 @@ const updateItem = api
 			row.id,
 			branches.map((branch) => branch.id),
 		);
+		if (await itemEnglishNameExists(input.name.en, row.restaurantId, row.id))
+			throw new ORPCError('CONFLICT', {
+				message: 'An item with this name already exists in this location',
+			});
 		const allowed = new Set(branches.map((branch) => branch.id));
 		const requestedBranchIds = input.branchIds.length
 			? input.branchIds
-			: [primaryBranch.id];
+			: [activeBranch.id];
 		const branchIds = [...new Set(requestedBranchIds)];
 		if (
 			branchIds.length !== requestedBranchIds.length ||
@@ -547,6 +693,14 @@ const updateItem = api
 		)
 			throw new ORPCError('BAD_REQUEST', {
 				message: 'Invalid branch assignment',
+			});
+		const unavailableBranchIds = new Set(input.unavailableBranchIds);
+		if (
+			unavailableBranchIds.size !== input.unavailableBranchIds.length ||
+			input.unavailableBranchIds.some((id) => !branchIds.includes(id))
+		)
+			throw new ORPCError('BAD_REQUEST', {
+				message: 'Invalid branch availability',
 			});
 		await validateCategoryIds(
 			input.categoryIds,
@@ -575,6 +729,7 @@ const updateItem = api
 						.set({
 							trackInventory: input.trackInventory,
 							stock: inventory.stock,
+							isAvailable: !unavailableBranchIds.has(restaurantId),
 						})
 						.where(eq(itemBranches.id, existing.id))
 				: db.insert(itemBranches).values({
@@ -583,6 +738,7 @@ const updateItem = api
 						restaurantId,
 						trackInventory: input.trackInventory,
 						stock: inventory.stock,
+						isAvailable: !unavailableBranchIds.has(restaurantId),
 					});
 		});
 		const removedAssignmentIds = currentAssignments
@@ -598,6 +754,7 @@ const updateItem = api
 					costPrice: toMinorUnits(input.costPrice),
 					salePrice: toMinorUnits(input.salePrice),
 					imageUrl: input.imageUrl || null,
+					imageBlurHash: input.imageUrl ? input.imageBlurHash || null : null,
 					categoryId: input.categoryIds[0] ?? null,
 					trackInventory: input.trackInventory,
 					stock: inventory.stock,
@@ -642,7 +799,7 @@ const deleteItem = api
 		summary: 'Delete item',
 		tags: ['Items'],
 	})
-	.input(z.object({ id: z.string() }))
+	.input(idInput)
 	.output(idResult)
 	.handler(async ({ context, input }) => {
 		const authorization = await authorize(context.headers, 'items', 'write');
@@ -667,10 +824,19 @@ const deleteItem = api
 
 const categoryBody = z.object({
 	name: localizedTextInput(60),
+	description: localizedTextInput(400, { englishRequired: false }).default({
+		en: '',
+	}),
 	imageUrl: z.string().default(''),
+	imageBlurHash: z.string().max(200).default(''),
 });
 const listCategories = api
-	.route({ method: 'GET', path: '/categories', tags: ['Categories'] })
+	.route({
+		method: 'GET',
+		path: '/categories',
+		summary: 'List categories',
+		tags: ['Categories'],
+	})
 	.output(z.array(categoryResult))
 	.handler(async ({ context }) => {
 		const { branches } = await authorize(context.headers, 'categories', 'read');
@@ -682,11 +848,35 @@ const listCategories = api
 			)
 			.orderBy(asc(categories.name));
 	});
+const getCategory = api
+	.route({
+		method: 'GET',
+		path: '/categories/{id}',
+		summary: 'Get category',
+		tags: ['Categories'],
+	})
+	.input(idInput)
+	.output(categoryResult)
+	.handler(async ({ context, input }) => {
+		const { branches } = await authorize(context.headers, 'categories', 'read');
+		const row = await db.query.categories.findFirst({
+			where: and(
+				eq(categories.id, input.id),
+				catalogCategoryAccessCondition(branches.map((branch) => branch.id)),
+			),
+		});
+		if (!row)
+			throw new ORPCError('NOT_FOUND', {
+				message: 'Category not found',
+			});
+		return row;
+	});
 const createCategory = api
 	.route({
 		method: 'POST',
 		path: '/categories',
 		successStatus: 201,
+		summary: 'Create category',
 		tags: ['Categories'],
 	})
 	.input(categoryBody)
@@ -697,15 +887,23 @@ const createCategory = api
 			'categories',
 			'write',
 		);
-		const { primaryBranch } = authorization;
+		const { activeBranch } = authorization;
 		const id = ulid();
+		if (await categoryEnglishNameExists(input.name.en, activeBranch.id)) {
+			throw new ORPCError('CONFLICT', {
+				message: 'A category with this name already exists in this location',
+			});
+		}
+
 		await db.insert(categories).values({
 			id,
-			restaurantId: primaryBranch.id,
+			restaurantId: activeBranch.id,
 			name: input.name,
+			description: input.description,
 			code: `CAT${id.slice(-6).toUpperCase()}`,
 			slug: `${slugify(input.name.en)}-${id.slice(-5).toLowerCase()}`,
 			imageUrl: input.imageUrl || null,
+			imageBlurHash: input.imageUrl ? input.imageBlurHash || null : null,
 		});
 		await auditApiMutation(context, authorization, {
 			action: 'category.created',
@@ -715,8 +913,13 @@ const createCategory = api
 		return { id };
 	});
 const updateCategory = api
-	.route({ method: 'PUT', path: '/categories/{id}', tags: ['Categories'] })
-	.input(categoryBody.extend({ id: z.string() }))
+	.route({
+		method: 'PUT',
+		path: '/categories/{id}',
+		summary: 'Update category',
+		tags: ['Categories'],
+	})
+	.input(categoryBody.extend(idInput.shape))
 	.output(idResult)
 	.handler(async ({ context, input }) => {
 		const authorization = await authorize(
@@ -731,14 +934,31 @@ const updateCategory = api
 				catalogCategoryAccessCondition(branches.map((branch) => branch.id)),
 			),
 		});
-		if (!row) throw new ORPCError('NOT_FOUND');
+		if (!row)
+			throw new ORPCError('NOT_FOUND', {
+				message: 'Category not found',
+			});
 		await assertCategoryAssignmentsAccessible(
 			row.id,
 			branches.map((branch) => branch.id),
 		);
+
+		if (
+			await categoryEnglishNameExists(input.name.en, row.restaurantId, row.id)
+		) {
+			throw new ORPCError('CONFLICT', {
+				message: 'A category with this name already exists in this location',
+			});
+		}
+
 		await db
 			.update(categories)
-			.set({ name: input.name, imageUrl: input.imageUrl || null })
+			.set({
+				name: input.name,
+				description: input.description,
+				imageUrl: input.imageUrl || null,
+				imageBlurHash: input.imageUrl ? input.imageBlurHash || null : null,
+			})
 			.where(eq(categories.id, row.id));
 		await auditApiMutation(context, authorization, {
 			action: 'category.updated',
@@ -748,8 +968,13 @@ const updateCategory = api
 		return { id: row.id };
 	});
 const deleteCategory = api
-	.route({ method: 'DELETE', path: '/categories/{id}', tags: ['Categories'] })
-	.input(z.object({ id: z.string() }))
+	.route({
+		method: 'DELETE',
+		path: '/categories/{id}',
+		summary: 'Delete category',
+		tags: ['Categories'],
+	})
+	.input(idInput)
 	.output(idResult)
 	.handler(async ({ context, input }) => {
 		const authorization = await authorize(
@@ -764,7 +989,10 @@ const deleteCategory = api
 				catalogCategoryAccessCondition(branches.map((branch) => branch.id)),
 			),
 		});
-		if (!row) throw new ORPCError('NOT_FOUND');
+		if (!row)
+			throw new ORPCError('NOT_FOUND', {
+				message: 'Category not found',
+			});
 		await assertCategoryAssignmentsAccessible(
 			row.id,
 			branches.map((branch) => branch.id),
@@ -788,7 +1016,12 @@ const discountBody = z.object({
 	branchIds: z.array(z.string().min(1)).max(100).default([]),
 });
 const listDiscounts = api
-	.route({ method: 'GET', path: '/discounts', tags: ['Discounts'] })
+	.route({
+		method: 'GET',
+		path: '/discounts',
+		summary: 'List discounts',
+		tags: ['Discounts'],
+	})
 	.output(z.array(discountResult))
 	.handler(async ({ context }) => {
 		const { restaurant, branches } = await authorize(
@@ -799,7 +1032,8 @@ const listDiscounts = api
 		const rows = await db
 			.select()
 			.from(discounts)
-			.where(eq(discounts.restaurantId, restaurant.id));
+			.where(eq(discounts.restaurantId, restaurant.id))
+			.orderBy(asc(discounts.name));
 		const assignments = rows.length
 			? await db
 					.select()
@@ -823,7 +1057,7 @@ const listDiscounts = api
 					),
 			)
 			.map((row) => ({
-				...row,
+				...serializeDiscount(row),
 				branchIds: assignments
 					.filter(
 						(assignment) =>
@@ -833,11 +1067,54 @@ const listDiscounts = api
 					.map((assignment) => assignment.restaurantId),
 			}));
 	});
+const getDiscount = api
+	.route({
+		method: 'GET',
+		path: '/discounts/{id}',
+		summary: 'Get discount',
+		tags: ['Discounts'],
+	})
+	.input(idInput)
+	.output(discountResult)
+	.handler(async ({ context, input }) => {
+		const { restaurant, branches } = await authorize(
+			context.headers,
+			'discounts',
+			'read',
+		);
+		const row = await db.query.discounts.findFirst({
+			where: and(
+				eq(discounts.id, input.id),
+				eq(discounts.restaurantId, restaurant.id),
+			),
+		});
+		if (!row)
+			throw new ORPCError('NOT_FOUND', {
+				message: 'Discount not found',
+			});
+		const assignments = await db
+			.select({ restaurantId: discountBranches.restaurantId })
+			.from(discountBranches)
+			.where(eq(discountBranches.discountId, row.id));
+		const accessibleIds = new Set(branches.map((branch) => branch.id));
+		const branchIds = assignments
+			.filter((assignment) => accessibleIds.has(assignment.restaurantId))
+			.map((assignment) => assignment.restaurantId);
+		if (!row.allBranches && !branchIds.length)
+			throw new ORPCError('NOT_FOUND', {
+				message: 'Discount not found',
+			});
+		return {
+			...serializeDiscount(row),
+			branchIds,
+		};
+	});
 const createDiscount = api
 	.route({
 		method: 'POST',
 		path: '/discounts',
 		successStatus: 201,
+		summary: 'Create discount',
 		tags: ['Discounts'],
 	})
 	.input(discountBody)
@@ -902,8 +1179,13 @@ const createDiscount = api
 		return { id };
 	});
 const updateDiscount = api
-	.route({ method: 'PUT', path: '/discounts/{id}', tags: ['Discounts'] })
-	.input(discountBody.extend({ id: z.string() }))
+	.route({
+		method: 'PUT',
+		path: '/discounts/{id}',
+		summary: 'Update discount',
+		tags: ['Discounts'],
+	})
+	.input(discountBody.extend(idInput.shape))
 	.output(idResult)
 	.handler(async ({ context, input }) => {
 		const authorization = await authorize(
@@ -935,7 +1217,10 @@ const updateDiscount = api
 				eq(discounts.restaurantId, restaurant.id),
 			),
 		});
-		if (!row) throw new ORPCError('NOT_FOUND');
+		if (!row)
+			throw new ORPCError('NOT_FOUND', {
+				message: 'Discount not found',
+			});
 		const currentAssignments = await db
 			.select({ restaurantId: discountBranches.restaurantId })
 			.from(discountBranches)
@@ -987,8 +1272,13 @@ const updateDiscount = api
 		return { id: row.id };
 	});
 const deleteDiscount = api
-	.route({ method: 'DELETE', path: '/discounts/{id}', tags: ['Discounts'] })
-	.input(z.object({ id: z.string() }))
+	.route({
+		method: 'DELETE',
+		path: '/discounts/{id}',
+		summary: 'Delete discount',
+		tags: ['Discounts'],
+	})
+	.input(idInput)
 	.output(idResult)
 	.handler(async ({ context, input }) => {
 		const authorization = await authorize(
@@ -1003,7 +1293,10 @@ const deleteDiscount = api
 				eq(discounts.restaurantId, restaurant.id),
 			),
 		});
-		if (!row) throw new ORPCError('NOT_FOUND');
+		if (!row)
+			throw new ORPCError('NOT_FOUND', {
+				message: 'Discount not found',
+			});
 		const accessibleIds = new Set(branches.map((branch) => branch.id));
 		const assignments = await db
 			.select({ restaurantId: discountBranches.restaurantId })
@@ -1029,14 +1322,24 @@ const deleteDiscount = api
 		return { id: row.id };
 	});
 
-const customerBody = z.object({
-	name: z.string().min(1).max(100),
-	email: z.string().email().or(z.literal('')),
-	phone: z.string().max(40).default(''),
-	notes: z.string().max(2000).default(''),
-});
+const customerBody = z
+	.object({
+		name: z.string().trim().min(1).max(100),
+		email: z.string().trim().email().or(z.literal('')),
+		phone: z.string().trim().max(40).default(''),
+		notes: z.string().trim().max(2000).default(''),
+	})
+	.refine((value) => value.phone || value.email, {
+		message: 'Enter a phone number or email address',
+		path: ['phone'],
+	});
 const listCustomers = api
-	.route({ method: 'GET', path: '/customers', tags: ['Customers'] })
+	.route({
+		method: 'GET',
+		path: '/customers',
+		summary: 'List customers',
+		tags: ['Customers'],
+	})
 	.output(z.array(customerResult))
 	.handler(async ({ context }) => {
 		const { restaurant, hasAllBranchAccess } = await authorize(
@@ -1048,13 +1351,43 @@ const listCustomers = api
 		return db
 			.select()
 			.from(customers)
-			.where(eq(customers.restaurantId, restaurant.id));
+			.where(eq(customers.restaurantId, restaurant.id))
+			.orderBy(asc(customers.name));
+	});
+const getCustomer = api
+	.route({
+		method: 'GET',
+		path: '/customers/{id}',
+		summary: 'Get customer',
+		tags: ['Customers'],
+	})
+	.input(idInput)
+	.output(customerResult)
+	.handler(async ({ context, input }) => {
+		const { restaurant, hasAllBranchAccess } = await authorize(
+			context.headers,
+			'customers',
+			'read',
+		);
+		assertAllBranchAccess(hasAllBranchAccess);
+		const row = await db.query.customers.findFirst({
+			where: and(
+				eq(customers.id, input.id),
+				eq(customers.restaurantId, restaurant.id),
+			),
+		});
+		if (!row)
+			throw new ORPCError('NOT_FOUND', {
+				message: 'Customer not found',
+			});
+		return row;
 	});
 const createCustomer = api
 	.route({
 		method: 'POST',
 		path: '/customers',
 		successStatus: 201,
+		summary: 'Create customer',
 		tags: ['Customers'],
 	})
 	.input(customerBody)
@@ -1068,14 +1401,26 @@ const createCustomer = api
 		const { restaurant, hasAllBranchAccess } = authorization;
 		assertAllBranchAccess(hasAllBranchAccess);
 		const id = ulid();
-		await db.insert(customers).values({
-			id,
+		const identity = customerIdentityValues(input);
+		await assertUniqueCustomerIdentity({
 			restaurantId: restaurant.id,
-			...input,
-			orderCount: 0,
-			totalSpentInCents: 0,
-			createdAt: new Date(),
+			phoneKey: identity.phoneKey,
+			email: identity.email,
 		});
+		try {
+			await db.insert(customers).values({
+				id,
+				restaurantId: restaurant.id,
+				name: input.name,
+				...identity,
+				notes: input.notes,
+				orderCount: 0,
+				totalSpentInCents: 0,
+				createdAt: new Date(),
+			});
+		} catch (cause) {
+			throwCustomerIdentityConstraint(cause);
+		}
 		await auditApiMutation(context, authorization, {
 			action: 'customer.created',
 			entityType: 'customer',
@@ -1085,8 +1430,13 @@ const createCustomer = api
 		return { id };
 	});
 const updateCustomer = api
-	.route({ method: 'PUT', path: '/customers/{id}', tags: ['Customers'] })
-	.input(customerBody.extend({ id: z.string() }))
+	.route({
+		method: 'PUT',
+		path: '/customers/{id}',
+		summary: 'Update customer',
+		tags: ['Customers'],
+	})
+	.input(customerBody.safeExtend(idInput.shape))
 	.output(idResult)
 	.handler(async ({ context, input }) => {
 		const authorization = await authorize(
@@ -1102,16 +1452,29 @@ const updateCustomer = api
 				eq(customers.restaurantId, restaurant.id),
 			),
 		});
-		if (!row) throw new ORPCError('NOT_FOUND');
-		await db
-			.update(customers)
-			.set({
-				name: input.name,
-				email: input.email,
-				phone: input.phone,
-				notes: input.notes,
-			})
-			.where(eq(customers.id, row.id));
+		if (!row)
+			throw new ORPCError('NOT_FOUND', {
+				message: 'Customer not found',
+			});
+		const identity = customerIdentityValues(input);
+		await assertUniqueCustomerIdentity({
+			restaurantId: restaurant.id,
+			phoneKey: identity.phoneKey,
+			email: identity.email,
+			excludeCustomerId: row.id,
+		});
+		try {
+			await db
+				.update(customers)
+				.set({
+					name: input.name,
+					...identity,
+					notes: input.notes,
+				})
+				.where(eq(customers.id, row.id));
+		} catch (cause) {
+			throwCustomerIdentityConstraint(cause);
+		}
 		await auditApiMutation(context, authorization, {
 			action: 'customer.updated',
 			entityType: 'customer',
@@ -1121,8 +1484,13 @@ const updateCustomer = api
 		return { id: row.id };
 	});
 const deleteCustomer = api
-	.route({ method: 'DELETE', path: '/customers/{id}', tags: ['Customers'] })
-	.input(z.object({ id: z.string() }))
+	.route({
+		method: 'DELETE',
+		path: '/customers/{id}',
+		summary: 'Delete customer',
+		tags: ['Customers'],
+	})
+	.input(idInput)
 	.output(idResult)
 	.handler(async ({ context, input }) => {
 		const authorization = await authorize(
@@ -1132,14 +1500,10 @@ const deleteCustomer = api
 		);
 		const { restaurant, hasAllBranchAccess } = authorization;
 		assertAllBranchAccess(hasAllBranchAccess);
-		const row = await db.query.customers.findFirst({
-			where: and(
-				eq(customers.id, input.id),
-				eq(customers.restaurantId, restaurant.id),
-			),
+		const row = await deleteCustomerRecord({
+			customerId: input.id,
+			restaurantId: restaurant.id,
 		});
-		if (!row) throw new ORPCError('NOT_FOUND');
-		await db.delete(customers).where(eq(customers.id, row.id));
 		await auditApiMutation(context, authorization, {
 			action: 'customer.deleted',
 			entityType: 'customer',
@@ -1150,14 +1514,24 @@ const deleteCustomer = api
 	});
 
 const getRestaurant = api
-	.route({ method: 'GET', path: '/restaurant', tags: ['Restaurant'] })
+	.route({
+		method: 'GET',
+		path: '/restaurant',
+		summary: 'Get restaurant',
+		tags: ['Restaurant'],
+	})
 	.output(restaurantResult)
 	.handler(
 		async ({ context }) =>
 			(await authorize(context.headers, 'restaurant', 'read')).restaurant,
 	);
 const updateRestaurant = api
-	.route({ method: 'PUT', path: '/restaurant', tags: ['Restaurant'] })
+	.route({
+		method: 'PUT',
+		path: '/restaurant',
+		summary: 'Update restaurant',
+		tags: ['Restaurant'],
+	})
 	.input(
 		z.object({
 			name: z.string().min(2).max(80),
@@ -1203,17 +1577,41 @@ const branchBody = z.object({
 	trackInventory: z.boolean(),
 });
 const listBranches = api
-	.route({ method: 'GET', path: '/branches', tags: ['Branches'] })
+	.route({
+		method: 'GET',
+		path: '/branches',
+		summary: 'List branches',
+		tags: ['Branches'],
+	})
 	.output(z.array(restaurantResult))
 	.handler(
 		async ({ context }) =>
 			(await authorize(context.headers, 'branches', 'read')).branches,
 	);
+const getBranch = api
+	.route({
+		method: 'GET',
+		path: '/branches/{id}',
+		summary: 'Get branch',
+		tags: ['Branches'],
+	})
+	.input(idInput)
+	.output(restaurantResult)
+	.handler(async ({ context, input }) => {
+		const { branches } = await authorize(context.headers, 'branches', 'read');
+		const row = branches.find((branch) => branch.id === input.id);
+		if (!row)
+			throw new ORPCError('NOT_FOUND', {
+				message: 'Branch not found',
+			});
+		return row;
+	});
 const createBranch = api
 	.route({
 		method: 'POST',
 		path: '/branches',
 		successStatus: 201,
+		summary: 'Create branch',
 		tags: ['Branches'],
 	})
 	.input(branchBody)
@@ -1244,8 +1642,13 @@ const createBranch = api
 		return { id };
 	});
 const updateBranch = api
-	.route({ method: 'PUT', path: '/branches/{id}', tags: ['Branches'] })
-	.input(branchBody.extend({ id: z.string() }))
+	.route({
+		method: 'PUT',
+		path: '/branches/{id}',
+		summary: 'Update branch',
+		tags: ['Branches'],
+	})
+	.input(branchBody.extend(idInput.shape))
 	.output(idResult)
 	.handler(async ({ context, input }) => {
 		const authorization = await authorize(context.headers, 'branches', 'write');
@@ -1258,7 +1661,10 @@ const updateBranch = api
 				inArray(restaurants.id, accessibleIds),
 			),
 		});
-		if (!row) throw new ORPCError('NOT_FOUND');
+		if (!row)
+			throw new ORPCError('NOT_FOUND', {
+				message: 'Branch not found',
+			});
 		await db
 			.update(restaurants)
 			.set({
@@ -1278,8 +1684,13 @@ const updateBranch = api
 		return { id: row.id };
 	});
 const deleteBranch = api
-	.route({ method: 'DELETE', path: '/branches/{id}', tags: ['Branches'] })
-	.input(z.object({ id: z.string() }))
+	.route({
+		method: 'DELETE',
+		path: '/branches/{id}',
+		summary: 'Delete branch',
+		tags: ['Branches'],
+	})
+	.input(idInput)
 	.output(idResult)
 	.handler(async ({ context, input }) => {
 		const authorization = await authorize(context.headers, 'branches', 'write');
@@ -1297,7 +1708,7 @@ const deleteBranch = api
 			throw new ORPCError('BAD_REQUEST', {
 				message: 'Primary or root branches cannot be deleted',
 			});
-		await db.delete(restaurants).where(eq(restaurants.id, row.id));
+		await deleteBranchAndOperationalData(row.id, restaurant.id);
 		await auditApiMutation(context, authorization, {
 			action: 'branch.deleted',
 			entityType: 'branch',
@@ -1305,6 +1716,91 @@ const deleteBranch = api
 			branchId: null,
 		});
 		return { id: row.id };
+	});
+
+const uploadImage = api
+	.route({
+		method: 'POST',
+		path: '/images',
+		successStatus: 201,
+		summary: 'Upload image',
+		tags: ['Images'],
+	})
+	.input(
+		z.object({
+			scope: z.enum(publicImageScopes),
+			file: z
+				.file()
+				.max(MAX_IMAGE_UPLOAD_BYTES, 'Images must be 5 MB or smaller')
+				.mime([...supportedImageMimeTypes], 'Use JPG, PNG, WebP, or AVIF'),
+		}),
+	)
+	.output(
+		z.object({
+			url: z.string(),
+			key: z.string(),
+			originalUrl: z.string(),
+			originalKey: z.string(),
+			contentType: z.enum(supportedImageMimeTypes),
+			size: z.number().int().nonnegative(),
+			width: z.number().int().positive(),
+			height: z.number().int().positive(),
+			variants: z.array(
+				z.object({
+					url: z.string(),
+					key: z.string(),
+					width: z.number().int().positive(),
+					height: z.number().int().positive(),
+					size: z.number().int().nonnegative(),
+					contentType: z.literal('image/webp'),
+				}),
+			),
+		}),
+	)
+	.handler(async ({ context, input }) => {
+		const scopeConfig = publicImageScopeConfig[input.scope];
+		const authorization = await authorize(
+			context.headers,
+			scopeConfig.resource,
+			'write',
+		);
+		if (input.scope === 'restaurant')
+			assertAllBranchAccess(authorization.hasAllBranchAccess);
+
+		const runtime = env as unknown as {
+			JIKO_PUBLIC_BUCKET?: R2Bucket;
+			R2_PUBLIC_URL?: string;
+		};
+		let result: Awaited<ReturnType<typeof storeTenantImage>>;
+		try {
+			result = await storeTenantImage({
+				bucket: runtime.JIKO_PUBLIC_BUCKET,
+				configuredPublicBase: runtime.R2_PUBLIC_URL,
+				file: input.file,
+				optimizeImage: createResponsiveWebpVariants,
+				ownerId: authorization.actorUserId,
+				requestUrl: context.requestUrl.toString(),
+				restaurantId: authorization.restaurant.id,
+				scope: scopeConfig.storageScope,
+			});
+		} catch (cause) {
+			if (cause instanceof ImageUploadError)
+				throw new ORPCError(cause.code, {
+					message: cause.message,
+				});
+			throw cause;
+		}
+		await auditApiMutation(context, authorization, {
+			action: 'image.uploaded',
+			entityType: 'image',
+			entityId: result.key,
+			metadata: {
+				scope: input.scope,
+				contentType: result.contentType,
+				size: result.size,
+			},
+		});
+		return result;
 	});
 
 export const publicApiRouter = {
@@ -1317,18 +1813,21 @@ export const publicApiRouter = {
 	},
 	categories: {
 		list: listCategories,
+		get: getCategory,
 		create: createCategory,
 		update: updateCategory,
 		delete: deleteCategory,
 	},
 	discounts: {
 		list: listDiscounts,
+		get: getDiscount,
 		create: createDiscount,
 		update: updateDiscount,
 		delete: deleteDiscount,
 	},
 	customers: {
 		list: listCustomers,
+		get: getCustomer,
 		create: createCustomer,
 		update: updateCustomer,
 		delete: deleteCustomer,
@@ -1336,8 +1835,10 @@ export const publicApiRouter = {
 	restaurant: { get: getRestaurant, update: updateRestaurant },
 	branches: {
 		list: listBranches,
+		get: getBranch,
 		create: createBranch,
 		update: updateBranch,
 		delete: deleteBranch,
 	},
+	images: { upload: uploadImage },
 };

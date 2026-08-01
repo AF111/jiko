@@ -18,7 +18,7 @@ export function ImageUpload({
 	shape = 'landscape',
 }: {
 	value: string;
-	onChange: (url: string) => void;
+	onChange: (url: string, blurHash?: string) => void;
 	scope: 'items' | 'categories' | 'business' | 'expenses';
 	label?: string;
 	shape?: 'square' | 'landscape' | 'cover';
@@ -60,11 +60,15 @@ export function ImageUpload({
 			});
 			const contentType = response.headers.get('content-type') ?? '';
 			const result = contentType.includes('application/json')
-				? ((await response.json()) as { url?: string; error?: string })
+				? ((await response.json()) as {
+						url?: string;
+						blurHash?: string;
+						error?: string;
+					})
 				: { error: await response.text() };
 			if (!response.ok || !result.url)
 				throw new Error(result.error || m.image_upload_failed());
-			onChange(result.url);
+			onChange(result.url, result.blurHash ?? '');
 		} catch (cause) {
 			setError(
 				cause instanceof Error ? cause.message : m.image_upload_failed(),
@@ -96,7 +100,7 @@ export function ImageUpload({
 					<button
 						type="button"
 						onClick={() => {
-							onChange('');
+							onChange('', '');
 							setPreviewFailed(false);
 							setError('');
 						}}

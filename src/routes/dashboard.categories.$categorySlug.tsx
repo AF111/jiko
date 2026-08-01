@@ -60,8 +60,16 @@ function CategoryEditorPage() {
 				value={{
 					id: category?.id,
 					name: category?.name ?? { en: '' },
+					description: category?.description ?? { en: '' },
 					imageUrl: category?.imageUrl ?? '',
+					imageBlurHash: category?.imageBlurHash ?? '',
+					itemIds: category
+						? query.data.categoryAssignments
+								.filter((row) => row.categoryId === category.id)
+								.map((row) => row.itemId)
+						: [],
 				}}
+				items={query.data.items}
 				onCancel={() => navigate({ to: '/dashboard/categories' })}
 				onSubmit={async (value) => {
 					if (category) await update.mutateAsync({ ...value, id: category.id });

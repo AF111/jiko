@@ -20,7 +20,9 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
+import { DisplayHeader } from '#/components/display-header';
 import { getSessionUser } from '#/data/restaurants.functions';
+import { kitchenOrderAge } from '#/lib/kitchen-time';
 import { localizedText } from '#/lib/localized-text';
 import { playPosFeedback } from '#/lib/pos-feedback';
 import { orpc, type client as orpcClient } from '#/orpc/client';
@@ -149,45 +151,41 @@ function KitchenDisplay() {
 
 	return (
 		<div className="min-h-screen bg-[var(--bg-dark)] text-neutral-900">
-			<header className="sticky top-0 z-30 border-b border-white/10 bg-[var(--bg-dark)]/95 px-4 py-3 text-white backdrop-blur-xl sm:px-6">
-				<div className="mx-auto flex max-w-[1800px] flex-wrap items-center gap-3">
-					<div className="flex min-w-0 flex-1 items-center gap-3">
-						<span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-brand text-white shadow-lg shadow-secondary/20">
-							<ChefHat size={22} />
-						</span>
-						<div className="min-w-0">
-							<h1 className="truncate text-base font-black sm:text-lg">
-								{query.data.restaurant.name} · {m.kitchen()}
-							</h1>
-							<p className="truncate text-xs text-white/50">
-								{m.kitchen_display_description()}
-							</p>
-						</div>
-					</div>
-					<div className="flex items-center gap-2">
-						<label className="relative">
-							<span className="sr-only">{m.select_branch()}</span>
-							<select
-								value={query.data.branch.id}
-								onChange={(event) =>
-									navigate({
-										search: { branch: event.target.value },
-										replace: true,
-									})
-								}
-								className="h-11 max-w-48 appearance-none rounded-xl border border-white/10 bg-white/10 px-3 pr-8 text-sm font-bold text-white outline-none"
-							>
-								{query.data.branches.map((candidate) => (
-									<option
-										key={candidate.id}
-										value={candidate.id}
-										className="bg-[var(--bg-dark)]"
-									>
-										{candidate.name}
-									</option>
-								))}
-							</select>
-						</label>
+			<DisplayHeader
+				fallbackIcon={<ChefHat size={22} />}
+				title={`${query.data.restaurant.name} · ${m.kitchen()}`}
+				subtitle={m.kitchen_display_description()}
+				now={now}
+				timeZone={query.data.branch.timeZone}
+				timeFormat={query.data.branch.timeFormat}
+				hasConnectionError={query.isError}
+				controls={
+					<>
+						{query.data.branches.length > 1 && (
+							<label className="relative">
+								<span className="sr-only">{m.select_branch()}</span>
+								<select
+									value={query.data.branch.id}
+									onChange={(event) =>
+										navigate({
+											search: { branch: event.target.value },
+											replace: true,
+										})
+									}
+									className="h-11 max-w-48 appearance-none rounded-xl border border-white/10 bg-white/10 px-3 pr-8 text-sm font-bold text-white outline-none"
+								>
+									{query.data.branches.map((candidate) => (
+										<option
+											key={candidate.id}
+											value={candidate.id}
+											className="bg-[var(--bg-dark)]"
+										>
+											{candidate.name}
+										</option>
+									))}
+								</select>
+							</label>
+						)}
 						<button
 							type="button"
 							onClick={() => {
@@ -199,38 +197,24 @@ function KitchenDisplay() {
 						>
 							{sound ? <Volume2 size={18} /> : <VolumeX size={18} />}
 						</button>
-						<div className="hidden h-11 items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3 sm:flex">
-							<Clock3 size={16} className="text-brand" />
-							<span className="font-mono text-sm font-bold">
-								{now.toLocaleTimeString(getLocale(), {
-									hour: '2-digit',
-									minute: '2-digit',
-									second: '2-digit',
-								})}
-							</span>
-						</div>
 						<Link
 							to="/dashboard"
 							className="hidden h-11 items-center gap-2 rounded-xl border border-white/10 px-3 text-sm font-bold text-white/70 hover:bg-white/10 sm:inline-flex"
 						>
 							<ArrowLeft size={16} /> {m.exit_kitchen()}
 						</Link>
-					</div>
-				</div>
-			</header>
+					</>
+				}
+			/>
 
 			<main className="mx-auto max-w-[1800px] p-3 sm:p-5">
-				<div className="mb-3 flex min-h-6 items-center justify-between gap-3 px-1">
-					<p className="text-xs font-semibold text-white/45">
-						<span className="mr-2 inline-block size-2 animate-pulse rounded-full bg-emerald-400" />
-						{query.isFetching ? m.refreshing() : m.updated_just_now()}
-					</p>
-					{feedback && (
+				{feedback && (
+					<div className="mb-3 flex justify-end px-1">
 						<p className="rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-white/75">
 							{feedback}
 						</p>
-					)}
-				</div>
+					</div>
+				)}
 				<div className="grid items-start gap-3 xl:grid-cols-3">
 					{columns.map(({ status, title, icon: Icon }) => {
 						const columnOrders = query.data.orders.filter(
@@ -294,13 +278,7 @@ export function KitchenOrderCard({
 	onMove: (order: KitchenOrder, status: KitchenStatus) => Promise<void>;
 }) {
 	const status = order.kitchenStatus as KitchenStatus;
-	const minutes = Math.max(
-		0,
-		Math.floor(
-			(Date.now() - new Date(order.sentAt ?? order.createdAt).getTime()) /
-				60000,
-		),
-	);
+	const age = kitchenOrderAge(new Date(order.sentAt ?? order.createdAt));
 	const name =
 		order.alias?.trim() || String(order.orderNumber).padStart(3, '0');
 	const typeLabel =
@@ -311,29 +289,31 @@ export function KitchenOrderCard({
 				: m.delivery();
 	return (
 		<article className="overflow-hidden rounded-2xl border border-black/8 bg-white shadow-sm">
-			<div className="flex items-start gap-3 border-b border-neutral-100 p-4">
-				<div className="min-w-0 flex-1">
-					<div className="flex items-center gap-2">
-						<span className="text-2xl font-black tracking-tight">#{name}</span>
-						<span className="rounded-full bg-neutral-100 px-2 py-1 text-[10px] font-black uppercase tracking-wider text-neutral-500">
-							{typeLabel}
-						</span>
-					</div>
-					<p className="mt-1 text-xs font-semibold text-neutral-400">
+			<div className="border-b border-neutral-100 p-4">
+				<div className="flex items-start justify-between gap-3">
+					<span className="min-w-0 truncate text-2xl font-black tracking-tight">
+						#{name}
+					</span>
+					<span
+						className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-1 text-xs font-black ${
+							age.totalMinutes >= 15
+								? 'bg-rose-100 text-rose-700'
+								: 'bg-neutral-100 text-neutral-500'
+						}`}
+					>
+						<Clock3 size={12} /> {age.label}
+					</span>
+				</div>
+				<div className="mt-2 flex min-w-0 items-center gap-2">
+					<span className="shrink-0 rounded-full bg-neutral-100 px-2 py-1 text-[10px] font-black uppercase tracking-wider text-neutral-500">
+						{typeLabel}
+					</span>
+					<p className="min-w-0 truncate text-xs font-semibold text-neutral-400">
 						{order.table
 							? `${order.floor?.name ?? ''} · ${m.table()} ${order.table.name}`
 							: order.cashier?.name}
 					</p>
 				</div>
-				<span
-					className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-black ${
-						minutes >= 15
-							? 'bg-rose-100 text-rose-700'
-							: 'bg-neutral-100 text-neutral-500'
-					}`}
-				>
-					<Clock3 size={12} /> {m.order_age({ minutes })}
-				</span>
 			</div>
 			<div className="space-y-3 p-4">
 				{order.lines.map((line) => (

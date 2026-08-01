@@ -271,17 +271,19 @@ async function exportReport(node: HTMLDivElement, fileName: string) {
 function ReportsPage() {
 	const search = Route.useSearch();
 	const navigate = Route.useNavigate();
-	const { branches, activeBranch, restaurant } =
+	const { financialBranches, activeBranch, restaurant } =
 		getRouteApi('/dashboard').useLoaderData();
 	const preset = search.preset ?? 'last_7_days';
 	const range = reportRange(preset, search.from ?? '', search.to ?? '');
 	const requestedScope = search.scope ?? 'active';
 	const scope =
-		requestedScope === 'active' ||
-		requestedScope === 'all' ||
-		branches.some((branch) => branch.id === requestedScope)
-			? requestedScope
-			: 'active';
+		financialBranches.length <= 1
+			? 'active'
+			: requestedScope === 'active' ||
+					requestedScope === 'all' ||
+					financialBranches.some((branch) => branch.id === requestedScope)
+				? requestedScope
+				: 'active';
 	const reportNode = useRef<HTMLDivElement>(null);
 	const [exporting, setExporting] = useState(false);
 	const query = useQuery(
@@ -295,7 +297,12 @@ function ReportsPage() {
 			label: `${m.active_branch()}: ${activeBranch?.name ?? m.location()}`,
 		},
 		{ value: 'all', label: m.all_branches() },
-		...branches.map((branch) => ({ value: branch.id, label: branch.name })),
+		...financialBranches.map((branch) => ({
+			value: branch.id,
+			label: branch.disabledAt
+				? `${branch.name} (${m.disabled()})`
+				: branch.name,
+		})),
 	];
 	if (query.isPending) return <PageLoading />;
 	if (query.isError)
@@ -413,30 +420,35 @@ function ReportsPage() {
 						/>
 					</div>
 				</div>
-				<div>
-					<label
-						className="block min-h-5 text-sm font-semibold text-foreground"
-						htmlFor="report-scope"
-					>
-						{m.report_scope()}
-					</label>
-					<div className="mt-2">
-						<ChoiceMenu
-							id="report-scope"
-							label={m.report_scope()}
-							value={scope}
-							fullWidth
-							align="left"
-							options={scopeOptions}
-							onChange={(value) =>
-								void navigate({
-									search: (previous) => ({ ...previous, scope: value }),
-									replace: true,
-								})
-							}
-						/>
+				{financialBranches.length > 1 && (
+					<div>
+						<label
+							className="block min-h-5 text-sm font-semibold text-foreground"
+							htmlFor="report-scope"
+						>
+							{m.report_scope()}
+						</label>
+						<div className="mt-2">
+							<ChoiceMenu
+								id="report-scope"
+								label={m.report_scope()}
+								value={scope}
+								fullWidth
+								align="left"
+								options={scopeOptions}
+								onChange={(value) =>
+									void navigate({
+										search: (previous) => ({
+											...previous,
+											scope: value,
+										}),
+										replace: true,
+									})
+								}
+							/>
+						</div>
 					</div>
-				</div>
+				)}
 				<div>
 					<label
 						htmlFor="report-range-from"
@@ -570,6 +582,40 @@ function ReportsPage() {
 						tone={summary.operatingProfit >= 0 ? 'success' : 'accent'}
 					/>
 				</div>
+
+				<Card>
+					<CardHeader
+						title={m.sales_reconciliation()}
+						description={m.sales_reconciliation_description()}
+					/>
+					<div className="grid gap-px border-t border-ui-border bg-ui-border sm:grid-cols-2 xl:grid-cols-6">
+						{[
+							[m.gross_sales(), summary.grossSales],
+							[`− ${m.discounts_given()}`, -summary.discounts],
+							[`− ${m.refunds()}`, -summary.refunds],
+							[m.expected_collected(), summary.expectedNetCollected],
+							[m.recorded_collected(), summary.netCollected],
+							[`− ${m.taxes_collected()}`, -summary.netTax],
+						].map(([label, value]) => (
+							<div key={String(label)} className="bg-surface p-4">
+								<p className="text-xs font-semibold text-muted">{label}</p>
+								<p className="mt-1 font-mono text-base font-bold">
+									{money(Number(value))}
+								</p>
+							</div>
+						))}
+					</div>
+					{summary.salesReconciliationDifference !== 0 ? (
+						<p
+							role="alert"
+							className="border-t border-ui-border bg-danger-tint p-3 text-sm font-semibold text-primary"
+						>
+							{m.sales_reconciliation_mismatch({
+								amount: money(Math.abs(summary.salesReconciliationDifference)),
+							})}
+						</p>
+					) : null}
+				</Card>
 
 				<div className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(20rem,1fr)]">
 					<Card>
@@ -769,6 +815,21 @@ function ReportsPage() {
 								},
 							]}
 						/>
+						<p
+							className={`border-t border-ui-border p-3 text-sm font-semibold ${
+								report.paymentReconciliation.difference === 0
+									? 'text-success'
+									: 'bg-danger-tint text-primary'
+							}`}
+						>
+							{report.paymentReconciliation.difference === 0
+								? m.payment_records_balanced()
+								: m.payment_reconciliation_mismatch({
+										amount: money(
+											Math.abs(report.paymentReconciliation.difference),
+										),
+									})}
+						</p>
 					</Card>
 					<Card>
 						<CardHeader
@@ -831,7 +892,7 @@ function ReportsPage() {
 								},
 								{
 									key: 'net',
-									header: m.net_revenue(),
+									header: m.collected_payments(),
 									render: (row) => money(row.netCollected),
 									align: 'right',
 								},
@@ -865,23 +926,14 @@ function ReportsPage() {
 								},
 								{
 									key: 'sales',
-									header: m.net_revenue(),
-									render: (row) => money(row.grossSales - row.refundedAmount),
+									header: m.net_sales(),
+									render: (row) => money(row.netSales),
 									align: 'right',
 								},
 								{
 									key: 'cost',
 									header: m.net_cost_of_goods(),
 									render: (row) => money(row.costOfGoodsSold),
-									align: 'right',
-								},
-								{
-									key: 'profit',
-									header: m.gross_profit(),
-									render: (row) =>
-										money(
-											row.grossSales - row.refundedAmount - row.costOfGoodsSold,
-										),
 									align: 'right',
 								},
 							]}

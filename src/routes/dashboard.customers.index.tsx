@@ -136,7 +136,14 @@ function CustomersPage() {
 										.toUpperCase()}
 								</span>
 								<div className="min-w-0 flex-1">
-									<p className="font-bold">{customer.name}</p>
+									<div className="flex flex-wrap items-center gap-2">
+										<p className="font-bold">{customer.name}</p>
+										{customer.status === 'banned' && (
+											<span className="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-black uppercase text-red-700">
+												{m.banned_customer()}
+											</span>
+										)}
+									</div>
 									<div className="mt-1 flex flex-wrap gap-3 text-xs text-muted">
 										{customer.email && (
 											<span className="flex items-center gap-1">

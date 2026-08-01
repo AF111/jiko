@@ -1,4 +1,4 @@
-import { ORPCError, os } from '@orpc/server';
+import { ORPCError } from '@orpc/server';
 import slugify from '@sindresorhus/slugify';
 import {
 	and,
@@ -48,16 +48,33 @@ import {
 import {
 	apiPermissions,
 	inventoryValues,
-	normalizeCustomerPhone,
 	resolvedIsoDateRange,
 	resolvedStaffBranchIds,
 	staffRoles,
 	storedDiscountValue,
 	toMinorUnits,
 } from '#/lib/business-rules';
+import {
+	categoryEnglishNameExists,
+	itemEnglishNameExists,
+} from '#/lib/catalog-names.server';
 import { writeAuditLogBestEffort } from '#/lib/audit-log.server';
+import { deleteBranchAndOperationalData } from '#/lib/branch-lifecycle.server';
 import { localizedTextInput } from '#/lib/localized-text';
-import { openingHoursSchema } from '#/lib/opening-hours';
+import {
+	customerHasOrders,
+	deleteCustomerRecord,
+} from '#/lib/customer-management.server';
+import {
+	assertUniqueCustomerIdentity,
+	customerIdentityValues,
+	throwCustomerIdentityConstraint,
+} from '#/lib/customer-identity.server';
+import {
+	openingHoursSchema,
+	timeFormatSchema,
+	timeZoneSchema,
+} from '#/lib/opening-hours';
 import {
 	builtInPaymentProviderIds,
 	paymentGatewayRegistry,
@@ -70,20 +87,26 @@ import {
 } from '#/lib/pagination';
 import { generatePosPin } from '#/lib/pos-pin';
 import { storefrontStyleSchema } from '#/lib/storefront-style';
+import { storefrontColorSchema } from '#/lib/storefront-theme';
 import {
 	requirePermission,
 	requireUser,
 	requireWorkspace,
 } from '#/orpc/workspace';
+import { procedure } from '../server';
 
-type ORPCContext = { headers: Headers };
-const procedure = os.$context<ORPCContext>();
 const apiAccessSchema = z.enum(['none', 'read', 'read_write']);
 const cursorListInput = z.object({
 	cursor: z.string().min(1).optional(),
 	limit: z.number().int().min(1).max(MAX_PAGE_SIZE).default(DEFAULT_PAGE_SIZE),
 	search: z.string().trim().max(100).default(''),
 });
+const catalogListSort = z.enum(['updated_desc', 'name_asc']);
+
+function cursorOffset(cursor: string | undefined) {
+	const offset = Number(cursor ?? 0);
+	return Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
+}
 const posPinSchema = z
 	.string()
 	.regex(/^\d{4,8}$/, 'PIN must contain between 4 and 8 digits');
@@ -116,77 +139,34 @@ function assertBusinessWideSettingsAccess(workspace: {
 		});
 }
 
-function catalogItemAccessCondition(branchIds: string[]) {
-	return exists(
-		db
-			.select({ id: itemBranches.id })
-			.from(itemBranches)
-			.where(
-				and(
-					eq(itemBranches.itemId, items.id),
-					inArray(itemBranches.restaurantId, branchIds),
-				),
-			),
-	);
+function catalogItemAccessCondition(businessId: string) {
+	return eq(items.restaurantId, businessId);
 }
 
-function catalogCategoryAccessCondition(branchIds: string[]) {
-	return or(
-		inArray(categories.restaurantId, branchIds),
-		exists(
-			db
-				.select({ id: itemCategories.id })
-				.from(itemCategories)
-				.innerJoin(itemBranches, eq(itemBranches.itemId, itemCategories.itemId))
-				.where(
-					and(
-						eq(itemCategories.categoryId, categories.id),
-						inArray(itemBranches.restaurantId, branchIds),
-					),
-				),
-		),
-	);
+function catalogCategoryAccessCondition(businessId: string) {
+	return eq(categories.restaurantId, businessId);
 }
 
-async function accessibleCatalogItem(itemId: string, branchIds: string[]) {
+async function accessibleCatalogItem(itemId: string, businessId: string) {
 	return db.query.items.findFirst({
-		where: and(eq(items.id, itemId), catalogItemAccessCondition(branchIds)),
+		where: and(eq(items.id, itemId), catalogItemAccessCondition(businessId)),
 	});
 }
 
-async function assertCatalogItemAssignmentsAccessible(
-	itemId: string,
-	branchIds: string[],
-) {
-	const assignments = await db
-		.select({ restaurantId: itemBranches.restaurantId })
-		.from(itemBranches)
-		.where(eq(itemBranches.itemId, itemId));
-	const accessible = new Set(branchIds);
-	if (
-		!assignments.length ||
-		assignments.some(({ restaurantId }) => !accessible.has(restaurantId))
-	)
-		throw new ORPCError('FORBIDDEN', {
-			message:
-				'This item is assigned to a location outside your location access',
-		});
-}
-
-async function assertCatalogCategoryAssignmentsAccessible(
-	categoryId: string,
-	branchIds: string[],
-) {
-	const assignments = await db
-		.select({ restaurantId: itemBranches.restaurantId })
-		.from(itemCategories)
-		.innerJoin(itemBranches, eq(itemBranches.itemId, itemCategories.itemId))
-		.where(eq(itemCategories.categoryId, categoryId));
-	const accessible = new Set(branchIds);
-	if (assignments.some(({ restaurantId }) => !accessible.has(restaurantId)))
-		throw new ORPCError('FORBIDDEN', {
-			message: 'This category is used by items outside your location access',
-		});
+async function allBusinessBranches(businessId: string) {
+	return db
+		.select()
+		.from(restaurants)
+		.where(
+			and(
+				isNull(restaurants.disabledAt),
+				or(
+					eq(restaurants.id, businessId),
+					eq(restaurants.parentRestaurantId, businessId),
+				),
+			),
+		)
+		.orderBy(asc(restaurants.name));
 }
 
 async function revokePosActorSessions(userId: string) {
@@ -216,9 +196,12 @@ async function resolveDiscountScope(
 			.select({ id: restaurants.id })
 			.from(restaurants)
 			.where(
-				or(
-					eq(restaurants.id, workspace.business.id),
-					eq(restaurants.parentRestaurantId, workspace.business.id),
+				and(
+					isNull(restaurants.disabledAt),
+					or(
+						eq(restaurants.id, workspace.business.id),
+						eq(restaurants.parentRestaurantId, workspace.business.id),
+					),
 				),
 			);
 		if (
@@ -247,9 +230,12 @@ async function discountScopeDetails(
 				.select({ id: restaurants.id })
 				.from(restaurants)
 				.where(
-					or(
-						eq(restaurants.id, workspace.business.id),
-						eq(restaurants.parentRestaurantId, workspace.business.id),
+					and(
+						isNull(restaurants.disabledAt),
+						or(
+							eq(restaurants.id, workspace.business.id),
+							eq(restaurants.parentRestaurantId, workspace.business.id),
+						),
 					),
 				)
 		: [];
@@ -287,50 +273,53 @@ function nextEntityCode(
 }
 
 async function dashboardData(headers: Headers) {
-	const { business, branches, primaryBranch, activeBranch, role, permissions } =
+	const { business, primaryBranch, activeBranch, role, permissions } =
 		await requireWorkspace(headers);
-	const branchIds = branches.map((branch) => branch.id);
-	const [
-		categoryRows,
-		itemRows,
-		categoryAssignmentRows,
-		groupRows,
-		variantRows,
-		discountRows,
-		customerRows,
-	] = await Promise.all([
-		db
-			.select()
-			.from(categories)
-			.where(inArray(categories.restaurantId, branchIds))
-			.orderBy(asc(categories.sortOrder), asc(categories.name)),
-		db
-			.select()
-			.from(items)
-			.where(inArray(items.restaurantId, branchIds))
-			.orderBy(asc(items.sortOrder), asc(items.name)),
-		db.select().from(itemCategories),
-		db
-			.select()
-			.from(variantGroups)
-			.where(inArray(variantGroups.restaurantId, branchIds))
-			.orderBy(asc(variantGroups.sortOrder), asc(variantGroups.name)),
-		db
-			.select()
-			.from(variants)
-			.where(inArray(variants.restaurantId, branchIds))
-			.orderBy(asc(variants.name)),
-		db
-			.select()
-			.from(discounts)
-			.where(inArray(discounts.restaurantId, branchIds))
-			.orderBy(asc(discounts.name)),
-		db
-			.select()
-			.from(customers)
-			.where(inArray(customers.restaurantId, branchIds))
-			.orderBy(asc(customers.name)),
-	]);
+	const branches = await allBusinessBranches(business.id);
+	// Keep D1 reads sequential. These collections back the catalog editor and
+	// are business-owned; branch assignments only control sale availability and
+	// stock, not whether an admin can see the underlying records.
+	const categoryRows = await db
+		.select()
+		.from(categories)
+		.where(eq(categories.restaurantId, business.id))
+		.orderBy(asc(categories.sortOrder), asc(categories.name));
+	const itemRows = await db
+		.select()
+		.from(items)
+		.where(eq(items.restaurantId, business.id))
+		.orderBy(asc(items.sortOrder), asc(items.name));
+	const categoryAssignmentRows = itemRows.length
+		? await db
+				.select()
+				.from(itemCategories)
+				.where(
+					inArray(
+						itemCategories.itemId,
+						itemRows.map((item) => item.id),
+					),
+				)
+		: [];
+	const groupRows = await db
+		.select()
+		.from(variantGroups)
+		.where(eq(variantGroups.restaurantId, business.id))
+		.orderBy(asc(variantGroups.sortOrder), asc(variantGroups.name));
+	const variantRows = await db
+		.select()
+		.from(variants)
+		.where(eq(variants.restaurantId, business.id))
+		.orderBy(asc(variants.name));
+	const discountRows = await db
+		.select()
+		.from(discounts)
+		.where(eq(discounts.restaurantId, business.id))
+		.orderBy(asc(discounts.name));
+	const customerRows = await db
+		.select()
+		.from(customers)
+		.where(eq(customers.restaurantId, business.id))
+		.orderBy(asc(customers.name));
 	return {
 		restaurant: business,
 		role,
@@ -340,9 +329,7 @@ async function dashboardData(headers: Headers) {
 		activeBranch,
 		categories: categoryRows,
 		items: itemRows,
-		categoryAssignments: categoryAssignmentRows.filter((row) =>
-			itemRows.some((item) => item.id === row.itemId),
-		),
+		categoryAssignments: categoryAssignmentRows,
 		variantGroups: groupRows,
 		variants: variantRows,
 		discounts: discountRows,
@@ -666,38 +653,31 @@ export const inventory = procedure.handler(async ({ context }) => {
 	return { ...data, assignments };
 });
 
+export const listItemCategoryFilters = procedure.handler(
+	async ({ context }) => {
+		const { business } = await requirePermission(context.headers, 'catalog');
+		return db
+			.select({ id: categories.id, name: categories.name })
+			.from(categories)
+			.where(eq(categories.restaurantId, business.id))
+			.orderBy(asc(categories.sortOrder), asc(categories.name));
+	},
+);
+
 export const listItems = procedure
 	.input(
 		cursorListInput.extend({
-			branchId: z.string().min(1).optional(),
 			status: z
 				.enum(['all', 'visible', 'hidden', 'out_of_stock'])
 				.default('all'),
 			inventory: z.enum(['all', 'tracked', 'untracked']).default('all'),
+			categoryId: z.string().min(1).optional(),
+			sort: catalogListSort.default('updated_desc'),
 		}),
 	)
 	.handler(async ({ context, input }) => {
-		const { branches, activeBranch } = await requirePermission(
-			context.headers,
-			'catalog',
-		);
-		const selectedBranch = input.branchId
-			? branches.find((branch) => branch.id === input.branchId)
-			: activeBranch;
-		if (!selectedBranch) throw new Error('Branch not found');
-		const baseConditions = [
-			exists(
-				db
-					.select({ itemId: itemBranches.itemId })
-					.from(itemBranches)
-					.where(
-						and(
-							eq(itemBranches.itemId, items.id),
-							eq(itemBranches.restaurantId, selectedBranch.id),
-						),
-					),
-			),
-		];
+		const { business } = await requirePermission(context.headers, 'catalog');
+		const baseConditions = [eq(items.restaurantId, business.id)];
 		if (input.search)
 			baseConditions.push(
 				sql`(lower(json_extract(${items.name}, '$.en')) like ${contains(input.search)} or lower(json_extract(${items.name}, '$.so')) like ${contains(input.search)})`,
@@ -712,20 +692,39 @@ export const listItems = procedure
 			baseConditions.push(eq(items.trackInventory, true));
 		if (input.inventory === 'untracked')
 			baseConditions.push(eq(items.trackInventory, false));
-		const pageConditions = [...baseConditions];
-		if (input.cursor) pageConditions.push(lt(items.id, input.cursor));
-		const [rows, totalRows] = await Promise.all([
-			db
-				.select()
-				.from(items)
-				.where(and(...pageConditions))
-				.orderBy(desc(items.id))
-				.limit(input.limit + 1),
-			db
-				.select({ value: count() })
-				.from(items)
-				.where(and(...baseConditions)),
-		]);
+		if (input.categoryId)
+			baseConditions.push(
+				exists(
+					db
+						.select({ id: itemCategories.id })
+						.from(itemCategories)
+						.where(
+							and(
+								eq(itemCategories.itemId, items.id),
+								eq(itemCategories.categoryId, input.categoryId),
+							),
+						),
+				),
+			);
+		const offset = cursorOffset(input.cursor);
+		const rows = await db
+			.select()
+			.from(items)
+			.where(and(...baseConditions))
+			.orderBy(
+				...(input.sort === 'name_asc'
+					? [
+							asc(sql`lower(json_extract(${items.name}, '$.en'))`),
+							asc(items.id),
+						]
+					: [desc(items.updatedAt), desc(items.id)]),
+			)
+			.limit(input.limit + 1)
+			.offset(offset);
+		const totalRows = await db
+			.select({ value: count() })
+			.from(items)
+			.where(and(...baseConditions));
 		const visibleRows = rows.slice(0, input.limit);
 		const branchCounts = visibleRows.length
 			? await db
@@ -743,33 +742,27 @@ export const listItems = procedure
 					.groupBy(itemBranches.itemId)
 			: [];
 		const counts = new Map(branchCounts.map((row) => [row.itemId, row.value]));
-		return toCursorPage(
-			rows.map((item) => ({ ...item, branchCount: counts.get(item.id) ?? 0 })),
-			input.limit,
-			totalRows[0]?.value ?? 0,
-			(item) => item.id,
-		);
+		return {
+			items: visibleRows.map((item) => ({
+				...item,
+				branchCount: counts.get(item.id) ?? 0,
+			})),
+			nextCursor:
+				rows.length > input.limit ? String(offset + input.limit) : null,
+			total: totalRows[0]?.value ?? 0,
+		};
 	});
 
 export const listCategories = procedure
 	.input(
 		cursorListInput.extend({
-			branchId: z.string().min(1).optional(),
 			image: z.enum(['all', 'with', 'without']).default('all'),
+			sort: catalogListSort.default('updated_desc'),
 		}),
 	)
 	.handler(async ({ context, input }) => {
-		const { branches, activeBranch } = await requirePermission(
-			context.headers,
-			'catalog',
-		);
-		const selectedBranch = input.branchId
-			? branches.find((branch) => branch.id === input.branchId)
-			: activeBranch;
-		if (!selectedBranch) throw new Error('Branch not found');
-		const baseConditions = [
-			catalogCategoryAccessCondition(branches.map((branch) => branch.id)),
-		];
+		const { business } = await requirePermission(context.headers, 'catalog');
+		const baseConditions = [catalogCategoryAccessCondition(business.id)];
 		if (input.search)
 			baseConditions.push(
 				sql`(lower(json_extract(${categories.name}, '$.en')) like ${contains(input.search)} or lower(json_extract(${categories.name}, '$.so')) like ${contains(input.search)} or lower(${categories.code}) like ${contains(input.search)})`,
@@ -778,76 +771,98 @@ export const listCategories = procedure
 			baseConditions.push(isNotNull(categories.imageUrl));
 		if (input.image === 'without')
 			baseConditions.push(isNull(categories.imageUrl));
-		const pageConditions = [...baseConditions];
-		if (input.cursor) pageConditions.push(lt(categories.id, input.cursor));
-		const [rows, totalRows] = await Promise.all([
-			db
-				.select()
-				.from(categories)
-				.where(and(...pageConditions))
-				.orderBy(desc(categories.id))
-				.limit(input.limit + 1),
-			db
-				.select({ value: count() })
-				.from(categories)
-				.where(and(...baseConditions)),
-		]);
+		const offset = cursorOffset(input.cursor);
+		const rows = await db
+			.select()
+			.from(categories)
+			.where(and(...baseConditions))
+			.orderBy(
+				...(input.sort === 'name_asc'
+					? [
+							asc(sql`lower(json_extract(${categories.name}, '$.en'))`),
+							asc(categories.id),
+						]
+					: [desc(categories.updatedAt), desc(categories.id)]),
+			)
+			.limit(input.limit + 1)
+			.offset(offset);
+		const totalRows = await db
+			.select({ value: count() })
+			.from(categories)
+			.where(and(...baseConditions));
 		const visibleRows = rows.slice(0, input.limit);
-		const assignmentCounts = visibleRows.length
+		const assignments = visibleRows.length
 			? await db
 					.select({
 						categoryId: itemCategories.categoryId,
-						value: count(),
+						itemId: itemCategories.itemId,
 					})
 					.from(itemCategories)
-					.innerJoin(
-						itemBranches,
-						eq(itemBranches.itemId, itemCategories.itemId),
-					)
+					.innerJoin(items, eq(items.id, itemCategories.itemId))
 					.where(
 						and(
 							inArray(
 								itemCategories.categoryId,
 								visibleRows.map((category) => category.id),
 							),
-							eq(itemBranches.restaurantId, selectedBranch.id),
+							eq(items.restaurantId, business.id),
 						),
 					)
-					.groupBy(itemCategories.categoryId)
 			: [];
-		const counts = new Map(
-			assignmentCounts.map((row) => [row.categoryId, row.value]),
-		);
-		return toCursorPage(
-			rows.map((category) => ({
+		const itemIdsByCategory = new Map<string, Set<string>>();
+		for (const assignment of assignments) {
+			const itemIds =
+				itemIdsByCategory.get(assignment.categoryId) ?? new Set<string>();
+			itemIds.add(assignment.itemId);
+			itemIdsByCategory.set(assignment.categoryId, itemIds);
+		}
+		return {
+			items: visibleRows.map((category) => ({
 				...category,
-				itemCount: counts.get(category.id) ?? 0,
+				itemCount: itemIdsByCategory.get(category.id)?.size ?? 0,
 			})),
-			input.limit,
-			totalRows[0]?.value ?? 0,
-			(category) => category.id,
-		);
+			nextCursor:
+				rows.length > input.limit ? String(offset + input.limit) : null,
+			total: totalRows[0]?.value ?? 0,
+		};
 	});
 
 export const createCategory = procedure
 	.input(
 		z.object({
 			name: localizedTextInput(60),
+			description: localizedTextInput(400, { englishRequired: false }),
 			imageUrl: z.string().url().or(z.literal('')),
+			imageBlurHash: z.string().trim().max(200),
+			itemIds: z.array(z.string().min(1)).max(500),
 		}),
 	)
 	.handler(async ({ context, input }) => {
-		const { primaryBranch } = await requirePermission(
-			context.headers,
-			'catalog',
-		);
+		const { business } = await requirePermission(context.headers, 'catalog');
+		if (await categoryEnglishNameExists(input.name.en, business.id))
+			throw new ORPCError('CONFLICT', {
+				message: 'A category with this name already exists',
+			});
 		const existingCategories = await db
 			.select({ code: categories.code })
 			.from(categories)
-			.where(eq(categories.restaurantId, primaryBranch.id));
+			.where(eq(categories.restaurantId, business.id));
+		const selectedItems = input.itemIds.length
+			? await db
+					.select({ id: items.id })
+					.from(items)
+					.where(
+						and(
+							eq(items.restaurantId, business.id),
+							inArray(items.id, input.itemIds),
+						),
+					)
+			: [];
+		if (selectedItems.length !== new Set(input.itemIds).size)
+			throw new Error('One or more items are invalid');
 		const category = {
 			id: ulid(),
-			restaurantId: primaryBranch.id,
+			restaurantId: business.id,
 			name: input.name,
 			code: nextEntityCode(
 				'CAT',
@@ -857,16 +872,43 @@ export const createCategory = procedure
 				Boolean(
 					await db.query.categories.findFirst({
 						where: and(
-							eq(categories.restaurantId, primaryBranch.id),
+							eq(categories.restaurantId, business.id),
 							eq(categories.slug, slug),
 						),
 					}),
 				),
 			),
+			description: input.description,
 			imageUrl: input.imageUrl || null,
+			imageBlurHash: input.imageUrl ? input.imageBlurHash || null : null,
 			sortOrder: 0,
 		};
-		await db.insert(categories).values(category);
+		await db.batch([
+			db.insert(categories).values(category),
+			...(selectedItems.length
+				? [
+						db.insert(itemCategories).values(
+							selectedItems.map((item) => ({
+								id: ulid(),
+								itemId: item.id,
+								categoryId: category.id,
+							})),
+						),
+						db
+							.update(items)
+							.set({ categoryId: category.id })
+							.where(
+								and(
+									inArray(
+										items.id,
+										selectedItems.map((item) => item.id),
+									),
+									isNull(items.categoryId),
+								),
+							),
+					]
+				: []),
+		]);
 		return category;
 	});
 
@@ -875,40 +917,96 @@ export const updateCategory = procedure
 		z.object({
 			id: z.string(),
 			name: localizedTextInput(60),
+			description: localizedTextInput(400, { englishRequired: false }),
 			imageUrl: z.string().url().or(z.literal('')),
+			imageBlurHash: z.string().trim().max(200),
+			itemIds: z.array(z.string().min(1)).max(500),
 		}),
 	)
 	.handler(async ({ context, input }) => {
-		const { branches } = await requirePermission(context.headers, 'catalog');
-		const branchIds = branches.map((branch) => branch.id);
+		const { business } = await requirePermission(context.headers, 'catalog');
 		const row = await db.query.categories.findFirst({
 			where: and(
 				eq(categories.id, input.id),
-				catalogCategoryAccessCondition(branchIds),
+				catalogCategoryAccessCondition(business.id),
 			),
 		});
 		if (!row) throw new Error('Category not found');
-		await assertCatalogCategoryAssignmentsAccessible(row.id, branchIds);
-		await db
-			.update(categories)
-			.set({ name: input.name, imageUrl: input.imageUrl || null })
-			.where(eq(categories.id, row.id));
+		if (await categoryEnglishNameExists(input.name.en, business.id, row.id))
+			throw new ORPCError('CONFLICT', {
+				message: 'A category with this name already exists',
+			});
+		const selectedItems = input.itemIds.length
+			? await db
+					.select({ id: items.id })
+					.from(items)
+					.where(
+						and(
+							eq(items.restaurantId, business.id),
+							inArray(items.id, input.itemIds),
+						),
+					)
+			: [];
+		if (selectedItems.length !== new Set(input.itemIds).size)
+			throw new Error('One or more items are invalid');
+		const selectedItemIds = selectedItems.map((item) => item.id);
+		await db.batch([
+			db
+				.update(categories)
+				.set({
+					name: input.name,
+					description: input.description,
+					imageUrl: input.imageUrl || null,
+					imageBlurHash: input.imageUrl ? input.imageBlurHash || null : null,
+				})
+				.where(eq(categories.id, row.id)),
+			db.delete(itemCategories).where(eq(itemCategories.categoryId, row.id)),
+			...(selectedItems.length
+				? [
+						db.insert(itemCategories).values(
+							selectedItems.map((item) => ({
+								id: ulid(),
+								itemId: item.id,
+								categoryId: row.id,
+							})),
+						),
+						db
+							.update(items)
+							.set({ categoryId: row.id })
+							.where(
+								and(
+									inArray(items.id, selectedItemIds),
+									isNull(items.categoryId),
+								),
+							),
+					]
+				: []),
+			db
+				.update(items)
+				.set({ categoryId: null })
+				.where(
+					and(
+						eq(items.categoryId, row.id),
+						selectedItemIds.length
+							? notInArray(items.id, selectedItemIds)
+							: undefined,
+					),
+				),
+		]);
 		return { ...row, ...input };
 	});
 
 export const deleteCategory = procedure
 	.input(z.object({ id: z.string() }))
 	.handler(async ({ context, input }) => {
-		const { branches } = await requirePermission(context.headers, 'catalog');
-		const branchIds = branches.map((branch) => branch.id);
+		const { business } = await requirePermission(context.headers, 'catalog');
 		const row = await db.query.categories.findFirst({
 			where: and(
 				eq(categories.id, input.id),
-				catalogCategoryAccessCondition(branchIds),
+				catalogCategoryAccessCondition(business.id),
 			),
 		});
 		if (!row) throw new Error('Category not found');
-		await assertCatalogCategoryAssignmentsAccessible(row.id, branchIds);
 		await db.batch([
 			db
 				.update(items)
@@ -928,6 +1026,7 @@ export const createItem = procedure
 			costPrice: z.number().min(0).max(100000),
 			salePrice: z.number().min(0).max(100000),
 			imageUrl: z.string().trim().url().or(z.literal('')),
+			imageBlurHash: z.string().trim().max(200),
 			stock: z.number().int().min(0),
 			trackInventory: z.boolean(),
 			onlineOrderingEnabled: z.boolean(),
@@ -935,13 +1034,16 @@ export const createItem = procedure
 			isVisible: z.boolean(),
 			isOutOfStock: z.boolean(),
 			branchIds: z.array(z.string()).min(1),
+			availableBranchIds: z.array(z.string()),
 		}),
 	)
 	.handler(async ({ context, input }) => {
-		const { branches, primaryBranch } = await requirePermission(
-			context.headers,
-			'catalog',
-		);
+		const { business } = await requirePermission(context.headers, 'catalog');
+		const branches = await allBusinessBranches(business.id);
+		if (await itemEnglishNameExists(input.name.en, business.id))
+			throw new ORPCError('CONFLICT', {
+				message: 'An item with this name already exists',
+			});
 		const allowedBranchIds = new Set(branches.map((branch) => branch.id));
 		const targetBranchIds = [...new Set(input.branchIds)];
 		if (
@@ -949,6 +1051,12 @@ export const createItem = procedure
 			targetBranchIds.some((id) => !allowedBranchIds.has(id))
 		)
 			throw new Error('Invalid branch assignment');
+		const availableBranchIds = new Set(input.availableBranchIds);
+		if (
+			availableBranchIds.size !== input.availableBranchIds.length ||
+			input.availableBranchIds.some((id) => !targetBranchIds.includes(id))
+		)
+			throw new Error('Invalid branch availability');
 		const validCategories = input.categoryIds.length
 			? await db
 					.select()
@@ -956,9 +1064,7 @@ export const createItem = procedure
 					.where(
 						and(
 							inArray(categories.id, input.categoryIds),
-							catalogCategoryAccessCondition(
-								branches.map((branch) => branch.id),
-							),
+							catalogCategoryAccessCondition(business.id),
 						),
 					)
 			: [];
@@ -973,14 +1079,14 @@ export const createItem = procedure
 		await db.batch([
 			db.insert(items).values({
 				id: itemId,
-				restaurantId: primaryBranch.id,
+				restaurantId: business.id,
 				categoryId: validCategories[0]?.id ?? null,
 				name: input.name,
 				slug: await uniqueSlug(input.name.en, async (slug) =>
 					Boolean(
 						await db.query.items.findFirst({
 							where: and(
-								eq(items.restaurantId, primaryBranch.id),
+								eq(items.restaurantId, business.id),
 								eq(items.slug, slug),
 							),
 						}),
@@ -990,6 +1096,7 @@ export const createItem = procedure
 				costPrice: toMinorUnits(input.costPrice),
 				salePrice: toMinorUnits(input.salePrice),
 				imageUrl: input.imageUrl || null,
+				imageBlurHash: input.imageUrl ? input.imageBlurHash || null : null,
 				stock: inventory.stock,
 				trackInventory: input.trackInventory,
 				onlineOrderingEnabled: input.onlineOrderingEnabled,
@@ -1015,6 +1122,7 @@ export const createItem = procedure
 					restaurantId,
 					trackInventory: input.trackInventory,
 					stock: inventory.stock,
+					isAvailable: availableBranchIds.has(restaurantId),
 				})),
 			),
 		]);
@@ -1031,26 +1139,38 @@ export const updateItem = procedure
 			costPrice: z.number().min(0),
 			salePrice: z.number().min(0),
 			imageUrl: z.string().url().or(z.literal('')),
+			imageBlurHash: z.string().trim().max(200),
 			trackInventory: z.boolean(),
 			onlineOrderingEnabled: z.boolean(),
 			adjustablePrice: z.boolean(),
 			isVisible: z.boolean(),
 			isOutOfStock: z.boolean(),
 			branchIds: z.array(z.string()).min(1),
+			availableBranchIds: z.array(z.string()),
 		}),
 	)
 	.handler(async ({ context, input }) => {
-		const { branches } = await requirePermission(context.headers, 'catalog');
+		const { business } = await requirePermission(context.headers, 'catalog');
+		const branches = await allBusinessBranches(business.id);
 		const branchIds = branches.map((branch) => branch.id);
-		const item = await accessibleCatalogItem(input.id, branchIds);
+		const item = await accessibleCatalogItem(input.id, business.id);
 		if (!item) throw new Error('Item not found');
-		await assertCatalogItemAssignmentsAccessible(item.id, branchIds);
+		if (await itemEnglishNameExists(input.name.en, business.id, item.id))
+			throw new ORPCError('CONFLICT', {
+				message: 'An item with this name already exists',
+			});
 		const targetBranchIds = [...new Set(input.branchIds)];
 		if (
 			targetBranchIds.length !== input.branchIds.length ||
 			targetBranchIds.some((id) => !branchIds.includes(id))
 		)
 			throw new Error('Invalid branch assignment');
+		const availableBranchIds = new Set(input.availableBranchIds);
+		if (
+			availableBranchIds.size !== input.availableBranchIds.length ||
+			input.availableBranchIds.some((id) => !targetBranchIds.includes(id))
+		)
+			throw new Error('Invalid branch availability');
 		const validCategories = input.categoryIds.length
 			? await db
 					.select()
@@ -1058,7 +1178,7 @@ export const updateItem = procedure
 					.where(
 						and(
 							inArray(categories.id, input.categoryIds),
-							catalogCategoryAccessCondition(branchIds),
+							catalogCategoryAccessCondition(business.id),
 						),
 					)
 			: [];
@@ -1083,6 +1203,7 @@ export const updateItem = procedure
 				costPrice: toMinorUnits(input.costPrice),
 				salePrice: toMinorUnits(input.salePrice),
 				imageUrl: input.imageUrl || null,
+				imageBlurHash: input.imageUrl ? input.imageBlurHash || null : null,
 				trackInventory: input.trackInventory,
 				onlineOrderingEnabled: input.onlineOrderingEnabled,
 				adjustablePrice: input.adjustablePrice,
@@ -1113,7 +1234,10 @@ export const updateItem = procedure
 			return existing
 				? db
 						.update(itemBranches)
-						.set({ trackInventory: input.trackInventory })
+						.set({
+							trackInventory: input.trackInventory,
+							isAvailable: availableBranchIds.has(restaurantId),
+						})
 						.where(eq(itemBranches.id, existing.id))
 				: db.insert(itemBranches).values({
 						id: ulid(),
@@ -1121,6 +1245,7 @@ export const updateItem = procedure
 						restaurantId,
 						trackInventory: input.trackInventory,
 						stock: inventoryValues(input.trackInventory, item.stock).stock,
+						isAvailable: availableBranchIds.has(restaurantId),
 					});
 		});
 		const removedAssignmentIds = currentAssignments
@@ -1146,11 +1271,9 @@ export const updateItem = procedure
 export const deleteItem = procedure
 	.input(z.object({ id: z.string().min(1) }))
 	.handler(async ({ context, input }) => {
-		const { branches } = await requirePermission(context.headers, 'catalog');
-		const branchIds = branches.map((branch) => branch.id);
-		const item = await accessibleCatalogItem(input.id, branchIds);
+		const { business } = await requirePermission(context.headers, 'catalog');
+		const item = await accessibleCatalogItem(input.id, business.id);
 		if (!item) throw new Error('Item not found');
-		await assertCatalogItemAssignmentsAccessible(item.id, branchIds);
 		await db.delete(items).where(eq(items.id, item.id));
 		return { id: item.id };
 	});
@@ -1164,11 +1287,9 @@ export const createVariantGroup = procedure
 		}),
 	)
 	.handler(async ({ context, input }) => {
-		const { branches } = await requirePermission(context.headers, 'catalog');
-		const branchIds = branches.map((branch) => branch.id);
-		const item = await accessibleCatalogItem(input.itemId, branchIds);
+		const { business } = await requirePermission(context.headers, 'catalog');
+		const item = await accessibleCatalogItem(input.itemId, business.id);
 		if (!item) throw new Error('Item not found');
-		await assertCatalogItemAssignmentsAccessible(item.id, branchIds);
 		const group = {
 			id: ulid(),
 			restaurantId: item.restaurantId,
@@ -1190,15 +1311,13 @@ export const updateVariantGroup = procedure
 		}),
 	)
 	.handler(async ({ context, input }) => {
-		const { branches } = await requirePermission(context.headers, 'catalog');
-		const branchIds = branches.map((branch) => branch.id);
+		const { business } = await requirePermission(context.headers, 'catalog');
 		const group = await db.query.variantGroups.findFirst({
 			where: eq(variantGroups.id, input.id),
 		});
 		if (!group) throw new Error('Variant group not found');
-		const item = await accessibleCatalogItem(group.itemId, branchIds);
+		const item = await accessibleCatalogItem(group.itemId, business.id);
 		if (!item) throw new Error('Variant group not found');
-		await assertCatalogItemAssignmentsAccessible(item.id, branchIds);
 		await db
 			.update(variantGroups)
 			.set({
@@ -1212,15 +1331,13 @@ export const updateVariantGroup = procedure
 export const deleteVariantGroup = procedure
 	.input(z.object({ id: z.string().min(1) }))
 	.handler(async ({ context, input }) => {
-		const { branches } = await requirePermission(context.headers, 'catalog');
-		const branchIds = branches.map((branch) => branch.id);
+		const { business } = await requirePermission(context.headers, 'catalog');
 		const group = await db.query.variantGroups.findFirst({
 			where: eq(variantGroups.id, input.id),
 		});
 		if (!group) throw new Error('Variant group not found');
-		const item = await accessibleCatalogItem(group.itemId, branchIds);
+		const item = await accessibleCatalogItem(group.itemId, business.id);
 		if (!item) throw new Error('Variant group not found');
-		await assertCatalogItemAssignmentsAccessible(item.id, branchIds);
 		await db.delete(variantGroups).where(eq(variantGroups.id, group.id));
 		return { id: group.id };
 	});
@@ -1238,11 +1355,9 @@ export const createVariant = procedure
 		}),
 	)
 	.handler(async ({ context, input }) => {
-		const { branches } = await requirePermission(context.headers, 'catalog');
-		const branchIds = branches.map((branch) => branch.id);
-		const item = await accessibleCatalogItem(input.itemId, branchIds);
+		const { business } = await requirePermission(context.headers, 'catalog');
+		const item = await accessibleCatalogItem(input.itemId, business.id);
 		if (!item) throw new Error('Item not found');
-		await assertCatalogItemAssignmentsAccessible(item.id, branchIds);
 		const group = await db.query.variantGroups.findFirst({
 			where: and(
 				eq(variantGroups.id, input.groupId),
@@ -1281,15 +1396,13 @@ export const updateVariant = procedure
 		}),
 	)
 	.handler(async ({ context, input }) => {
-		const { branches } = await requirePermission(context.headers, 'catalog');
-		const branchIds = branches.map((branch) => branch.id);
+		const { business } = await requirePermission(context.headers, 'catalog');
 		const variant = await db.query.variants.findFirst({
 			where: eq(variants.id, input.id),
 		});
 		if (!variant) throw new Error('Variant not found');
-		const item = await accessibleCatalogItem(variant.itemId, branchIds);
+		const item = await accessibleCatalogItem(variant.itemId, business.id);
 		if (!item) throw new Error('Variant not found');
-		await assertCatalogItemAssignmentsAccessible(item.id, branchIds);
 		await db
 			.update(variants)
 			.set({
@@ -1309,15 +1422,13 @@ export const updateVariant = procedure
 export const deleteVariant = procedure
 	.input(z.object({ id: z.string().min(1) }))
 	.handler(async ({ context, input }) => {
-		const { branches } = await requirePermission(context.headers, 'catalog');
-		const branchIds = branches.map((branch) => branch.id);
+		const { business } = await requirePermission(context.headers, 'catalog');
 		const variant = await db.query.variants.findFirst({
 			where: eq(variants.id, input.id),
 		});
 		if (!variant) throw new Error('Variant not found');
-		const item = await accessibleCatalogItem(variant.itemId, branchIds);
+		const item = await accessibleCatalogItem(variant.itemId, business.id);
 		if (!item) throw new Error('Variant not found');
-		await assertCatalogItemAssignmentsAccessible(item.id, branchIds);
 		await db.delete(variants).where(eq(variants.id, variant.id));
 		return { id: variant.id };
 	});
@@ -1325,11 +1436,9 @@ export const deleteVariant = procedure
 export const toggleItem = procedure
 	.input(z.object({ id: z.string().min(1) }))
 	.handler(async ({ context, input }) => {
-		const { branches } = await requirePermission(context.headers, 'catalog');
-		const branchIds = branches.map((branch) => branch.id);
-		const item = await accessibleCatalogItem(input.id, branchIds);
+		const { business } = await requirePermission(context.headers, 'catalog');
+		const item = await accessibleCatalogItem(input.id, business.id);
 		if (!item) throw new Error('Item not found');
-		await assertCatalogItemAssignmentsAccessible(item.id, branchIds);
 		await db
 			.update(items)
 			.set({ isAvailable: !item.isAvailable })
@@ -1345,15 +1454,13 @@ export const adjustVariantStock = procedure
 		}),
 	)
 	.handler(async ({ context, input }) => {
-		const { branches } = await requirePermission(context.headers, 'catalog');
-		const branchIds = branches.map((branch) => branch.id);
+		const { business } = await requirePermission(context.headers, 'catalog');
 		const variant = await db.query.variants.findFirst({
 			where: eq(variants.id, input.id),
 		});
 		if (!variant) throw new Error('Variant not found');
-		const item = await accessibleCatalogItem(variant.itemId, branchIds);
+		const item = await accessibleCatalogItem(variant.itemId, business.id);
 		if (!item) throw new Error('Variant not found');
-		await assertCatalogItemAssignmentsAccessible(item.id, branchIds);
 		const stock = Math.max(0, variant.stock + input.adjustment);
 		await db.update(variants).set({ stock }).where(eq(variants.id, variant.id));
 		await db.update(items).set({ stock }).where(eq(items.id, variant.itemId));
@@ -1414,9 +1521,12 @@ export const listDiscounts = procedure
 				.select({ id: restaurants.id })
 				.from(restaurants)
 				.where(
-					or(
-						eq(restaurants.id, restaurant.id),
-						eq(restaurants.parentRestaurantId, restaurant.id),
+					and(
+						isNull(restaurants.disabledAt),
+						or(
+							eq(restaurants.id, restaurant.id),
+							eq(restaurants.parentRestaurantId, restaurant.id),
+						),
 					),
 				),
 		]);
@@ -1643,18 +1753,16 @@ export const listCustomers = procedure
 			baseConditions.push(sql`${customers.orderCount} > 0`);
 		const pageConditions = [...baseConditions];
 		if (input.cursor) pageConditions.push(lt(customers.id, input.cursor));
-		const [rows, totalRows] = await Promise.all([
-			db
-				.select()
-				.from(customers)
-				.where(and(...pageConditions))
-				.orderBy(desc(customers.id))
-				.limit(input.limit + 1),
-			db
-				.select({ value: count() })
-				.from(customers)
-				.where(and(...baseConditions)),
-		]);
+		const rows = await db
+			.select()
+			.from(customers)
+			.where(and(...pageConditions))
+			.orderBy(desc(customers.id))
+			.limit(input.limit + 1);
+		const totalRows = await db
+			.select({ value: count() })
+			.from(customers)
+			.where(and(...baseConditions));
 		return toCursorPage(
 			rows,
 			input.limit,
@@ -1670,52 +1778,79 @@ export const getCustomer = procedure
 			context.headers,
 			'customers',
 		);
-		const customer = await db.query.customers.findFirst({
-			where: and(
-				eq(customers.id, input.id),
-				eq(customers.restaurantId, restaurant.id),
-			),
-		});
-		if (!customer) throw new Error('Customer not found');
-		return customer;
+		const rows = await db
+			.select({ customer: customers, hasOrders: customerHasOrders() })
+			.from(customers)
+			.where(
+				and(
+					eq(customers.id, input.id),
+					eq(customers.restaurantId, restaurant.id),
+				),
+			)
+			.limit(1);
+		const row = rows[0];
+		if (!row) throw new Error('Customer not found');
+		return { ...row.customer, hasOrders: Boolean(row.hasOrders) };
 	});
 
 export const createCustomer = procedure
 	.input(
-		z.object({
-			name: z.string().trim().min(1).max(100),
-			email: z.string().trim().email().or(z.literal('')),
-			phone: z.string().trim().max(40),
-			notes: z.string().trim().max(500),
-		}),
+		z
+			.object({
+				name: z.string().trim().min(1).max(100),
+				email: z.string().trim().email().or(z.literal('')),
+				phone: z.string().trim().max(40),
+				notes: z.string().trim().max(500),
+			})
+			.refine((value) => value.phone || value.email, {
+				message: 'Enter a phone number or email address',
+				path: ['phone'],
+			}),
 	)
 	.handler(async ({ context, input }) => {
-		const { business: restaurant } = await requirePermission(
+		const { business: restaurant, user } = await requirePermission(
 			context.headers,
 			'customers',
 		);
+		const identity = customerIdentityValues(input);
+		await assertUniqueCustomerIdentity({
+			restaurantId: restaurant.id,
+			phoneKey: identity.phoneKey,
+			email: identity.email,
+		});
 		const row = {
 			id: ulid(),
 			restaurantId: restaurant.id,
-			...input,
-			phoneKey: input.phone ? normalizeCustomerPhone(input.phone) : null,
+			createdByUserId: user.id,
+			name: input.name,
+			...identity,
+			notes: input.notes,
 			orderCount: 0,
 			totalSpentInCents: 0,
 			createdAt: new Date(),
 		};
-		await db.insert(customers).values(row);
+		try {
+			await db.insert(customers).values(row);
+		} catch (cause) {
+			throwCustomerIdentityConstraint(cause);
+		}
 		return row;
 	});
 
 export const updateCustomer = procedure
 	.input(
-		z.object({
-			id: z.string().min(1),
-			name: z.string().trim().min(1).max(100),
-			email: z.string().trim().email().or(z.literal('')),
-			phone: z.string().trim().max(40),
-			notes: z.string().trim().max(500),
-		}),
+		z
+			.object({
+				id: z.string().min(1),
+				name: z.string().trim().min(1).max(100),
+				email: z.string().trim().email().or(z.literal('')),
+				phone: z.string().trim().max(40),
+				notes: z.string().trim().max(500),
+			})
+			.refine((value) => value.phone || value.email, {
+				message: 'Enter a phone number or email address',
+				path: ['phone'],
+			}),
 	)
 	.handler(async ({ context, input }) => {
 		const { business: restaurant } = await requirePermission(
@@ -1729,16 +1864,25 @@ export const updateCustomer = procedure
 			),
 		});
 		if (!customer) throw new Error('Customer not found');
-		await db
-			.update(customers)
-			.set({
-				name: input.name,
-				email: input.email,
-				phone: input.phone,
-				phoneKey: input.phone ? normalizeCustomerPhone(input.phone) : null,
-				notes: input.notes,
-			})
-			.where(eq(customers.id, customer.id));
+		const identity = customerIdentityValues(input);
+		await assertUniqueCustomerIdentity({
+			restaurantId: restaurant.id,
+			phoneKey: identity.phoneKey,
+			email: identity.email,
+			excludeCustomerId: customer.id,
+		});
+		try {
+			await db
+				.update(customers)
+				.set({
+					name: input.name,
+					...identity,
+					notes: input.notes,
+				})
+				.where(eq(customers.id, customer.id));
+		} catch (cause) {
+			throwCustomerIdentityConstraint(cause);
+		}
 		return { id: customer.id };
 	});
 
@@ -1749,15 +1893,40 @@ export const deleteCustomer = procedure
 			context.headers,
 			'customers',
 		);
-		const customer = await db.query.customers.findFirst({
-			where: and(
-				eq(customers.id, input.id),
-				eq(customers.restaurantId, restaurant.id),
-			),
+		return deleteCustomerRecord({
+			customerId: input.id,
+			restaurantId: restaurant.id,
 		});
-		if (!customer) throw new Error('Customer not found');
-		await db.delete(customers).where(eq(customers.id, customer.id));
-		return { id: customer.id };
+	});
+
+export const setCustomerStatus = procedure
+	.input(
+		z.object({
+			id: z.string().min(1),
+			status: z.enum(['active', 'banned']),
+		}),
+	)
+	.handler(async ({ context, input }) => {
+		const { business: restaurant, user } = await requirePermission(
+			context.headers,
+			'customers',
+		);
+		const updated = await db
+			.update(customers)
+			.set({
+				status: input.status,
+				bannedAt: input.status === 'banned' ? new Date() : null,
+				bannedByUserId: input.status === 'banned' ? user.id : null,
+			})
+			.where(
+				and(
+					eq(customers.id, input.id),
+					eq(customers.restaurantId, restaurant.id),
+				),
+			)
+			.returning({ id: customers.id, status: customers.status });
+		if (!updated[0]) throw new Error('Customer not found');
+		return updated[0];
 	});
 
 export const getCustomerBalanceHistory = procedure
@@ -2016,20 +2185,18 @@ export const listStaff = procedure
 		const pageConditions = [...baseConditions];
 		if (input.cursor)
 			pageConditions.push(lt(restaurantMembers.id, input.cursor));
-		const [rows, totalRows] = await Promise.all([
-			db
-				.select(staffSelection)
-				.from(restaurantMembers)
-				.innerJoin(users, eq(users.id, restaurantMembers.userId))
-				.where(and(...pageConditions))
-				.orderBy(desc(restaurantMembers.id))
-				.limit(input.limit + 1),
-			db
-				.select({ value: count() })
-				.from(restaurantMembers)
-				.innerJoin(users, eq(users.id, restaurantMembers.userId))
-				.where(and(...baseConditions)),
-		]);
+		const rows = await db
+			.select(staffSelection)
+			.from(restaurantMembers)
+			.innerJoin(users, eq(users.id, restaurantMembers.userId))
+			.where(and(...pageConditions))
+			.orderBy(desc(restaurantMembers.id))
+			.limit(input.limit + 1);
+		const totalRows = await db
+			.select({ value: count() })
+			.from(restaurantMembers)
+			.innerJoin(users, eq(users.id, restaurantMembers.userId))
+			.where(and(...baseConditions));
 		return toCursorPage(
 			rows,
 			input.limit,
@@ -2440,7 +2607,57 @@ const apiKeyInput = z.object({
 		restaurant: apiAccessSchema,
 		branches: apiAccessSchema,
 	}),
+	restaurantIds: z.array(z.string().min(1)).min(1).optional(),
 });
+
+type RestaurantApiKeyMetadata = {
+	restaurantId?: unknown;
+	restaurantIds?: unknown;
+};
+
+function readRestaurantApiKeyMetadata(rawMetadata: unknown) {
+	try {
+		return typeof rawMetadata === 'string'
+			? (JSON.parse(rawMetadata) as RestaurantApiKeyMetadata)
+			: (rawMetadata as RestaurantApiKeyMetadata | null);
+	} catch {
+		return null;
+	}
+}
+
+function parseRestaurantApiKeyMetadata(rawMetadata: unknown) {
+	const metadata = readRestaurantApiKeyMetadata(rawMetadata);
+	const candidates = Array.isArray(metadata?.restaurantIds)
+		? metadata.restaurantIds
+		: [metadata?.restaurantId];
+	return candidates.filter(
+		(value): value is string => typeof value === 'string' && value.length > 0,
+	);
+}
+
+function apiKeyBelongsToBusiness(rawMetadata: unknown, businessId: string) {
+	const metadata = readRestaurantApiKeyMetadata(rawMetadata);
+	return (
+		metadata?.restaurantId === businessId ||
+		parseRestaurantApiKeyMetadata(metadata).includes(businessId)
+	);
+}
+
+function resolveApiKeyRestaurantIds(
+	requestedIds: string[] | undefined,
+	accessibleIds: string[],
+) {
+	const restaurantIds = [...new Set(requestedIds ?? accessibleIds)];
+	const accessibleIdSet = new Set(accessibleIds);
+	if (
+		!restaurantIds.length ||
+		restaurantIds.some((id) => !accessibleIdSet.has(id))
+	)
+		throw new ORPCError('BAD_REQUEST', {
+			message: 'Select one or more locations you can access',
+		});
+	return restaurantIds;
+}
 
 export const listApiKeys = procedure
 	.input(
@@ -2461,8 +2678,7 @@ export const listApiKeys = procedure
 		});
 		const search = input.search.toLowerCase();
 		const filtered = result.apiKeys.filter((key) => {
-			const metadata = key.metadata as { restaurantId?: string } | null;
-			if (metadata?.restaurantId !== business.id) return false;
+			if (!apiKeyBelongsToBusiness(key.metadata, business.id)) return false;
 			if (input.status === 'active' && !key.enabled) return false;
 			if (input.status === 'inactive' && key.enabled) return false;
 			return !search || (key.name ?? '').toLowerCase().includes(search);
@@ -2480,12 +2696,17 @@ export const listApiKeys = procedure
 export const createApiKey = procedure
 	.input(apiKeyInput)
 	.handler(async ({ context, input }) => {
-		const { business, user } = await requirePermission(
+		const { business, user, branches } = await requirePermission(
 			context.headers,
 			'staff',
 		);
-		if (Object.values(input.access).every((access) => access === 'none'))
+		if (Object.values(input.access).every((access) => access === 'none')) {
 			throw new Error('Select at least one API resource');
+		}
+		const restaurantIds = resolveApiKeyRestaurantIds(
+			input.restaurantIds,
+			branches.map((branch) => branch.id),
+		);
 		const result = await auth.api.createApiKey({
 			body: {
 				configId: 'restaurant-api',
@@ -2493,7 +2714,7 @@ export const createApiKey = procedure
 				expiresIn: input.expiresIn,
 				userId: user.id,
 				prefix: 'jiko_',
-				metadata: { restaurantId: business.id },
+				metadata: { restaurantId: business.id, restaurantIds },
 				permissions: apiPermissions(input.access),
 				rateLimitEnabled: true,
 				rateLimitTimeWindow: 60_000,
@@ -2520,7 +2741,7 @@ export const createApiKey = procedure
 export const updateApiKey = procedure
 	.input(apiKeyInput.extend({ id: z.string().min(1), enabled: z.boolean() }))
 	.handler(async ({ context, input }) => {
-		const { business, user } = await requirePermission(
+		const { business, user, branches } = await requirePermission(
 			context.headers,
 			'staff',
 		);
@@ -2531,10 +2752,15 @@ export const updateApiKey = procedure
 		const key = keys.apiKeys.find(
 			(row) =>
 				row.id === input.id &&
-				(row.metadata as { restaurantId?: string } | null)?.restaurantId ===
-					business.id,
+				apiKeyBelongsToBusiness(row.metadata, business.id),
 		);
 		if (!key) throw new Error('API key not found');
+		const restaurantIds = input.restaurantIds
+			? resolveApiKeyRestaurantIds(
+					input.restaurantIds,
+					branches.map((branch) => branch.id),
+				)
+			: undefined;
 		const result = await auth.api.updateApiKey({
 			body: {
 				configId: 'restaurant-api',
@@ -2544,7 +2770,14 @@ export const updateApiKey = procedure
 				enabled: input.enabled,
 				expiresIn: input.expiresIn,
 				permissions: apiPermissions(input.access),
-				metadata: { restaurantId: business.id },
+				...(restaurantIds
+					? {
+							metadata: {
+								restaurantId: business.id,
+								restaurantIds,
+							},
+						}
+					: {}),
 			},
 		});
 		await writeAuditLogBestEffort({
@@ -2579,8 +2812,7 @@ export const deleteApiKey = procedure
 		const key = keys.apiKeys.find(
 			(row) =>
 				row.id === input.id &&
-				(row.metadata as { restaurantId?: string } | null)?.restaurantId ===
-					business.id,
+				apiKeyBelongsToBusiness(row.metadata, business.id),
 		);
 		if (!key) throw new Error('API key not found');
 		const result = await auth.api.deleteApiKey({
@@ -2601,8 +2833,15 @@ export const deleteApiKey = procedure
 	});
 
 export const restaurantSettings = procedure.handler(async ({ context }) => {
-	const { business, branches, primaryBranch, activeBranch, permissions } =
-		await requirePermission(context.headers, 'settings');
+	const {
+		business,
+		allBranches,
+		branches,
+		primaryBranch,
+		activeBranch,
+		membership,
+		permissions,
+	} = await requirePermission(context.headers, 'settings');
 	return {
 		restaurant: {
 			...business,
@@ -2610,6 +2849,8 @@ export const restaurantSettings = procedure.handler(async ({ context }) => {
 			trackInventoryByDefault: business.trackInventory,
 		},
 		branches,
+		managedBranches: allBranches,
+		canManageAllBranches: !membership || membership.allBranches,
 		primaryBranch,
 		activeBranch,
 		permissions,
@@ -3007,9 +3248,12 @@ export const updateLoyaltySettings = procedure
 				loyaltyRewardCredit: toMinorUnits(input.rewardCredit),
 			})
 			.where(
-				or(
-					eq(restaurants.id, business.id),
-					eq(restaurants.parentRestaurantId, business.id),
+				and(
+					isNull(restaurants.disabledAt),
+					or(
+						eq(restaurants.id, business.id),
+						eq(restaurants.parentRestaurantId, business.id),
+					),
 				),
 			);
 		await writeAuditLogBestEffort({
@@ -3038,11 +3282,14 @@ export const listBranches = procedure
 		}),
 	)
 	.handler(async ({ context, input }) => {
-		const { branches } = await requirePermission(context.headers, 'settings');
+		const { allBranches } = await requirePermission(
+			context.headers,
+			'settings',
+		);
 		const baseConditions = [
 			inArray(
 				restaurants.id,
-				branches.map((branch) => branch.id),
+				allBranches.map((branch) => branch.id),
 			),
 		];
 		if (input.search)
@@ -3083,12 +3330,15 @@ export const updateRestaurant = procedure
 			logoUrl: z.string(),
 			coverUrl: z.string(),
 			website: z.string(),
+			timeZone: timeZoneSchema,
 			taxRate: z.number().min(0).max(100),
 			receiptHeader: z.string().max(500),
 			receiptFooter: z.string().max(500),
 			trackInventoryByDefault: z.boolean(),
 			posCashCountingEnabled: z.boolean(),
 			storefrontStyle: storefrontStyleSchema,
+			storefrontBrandColor: storefrontColorSchema,
+			storefrontAccentColor: storefrontColorSchema,
 		}),
 	)
 	.handler(async ({ context, input }) => {
@@ -3124,6 +3374,7 @@ export const updateRestaurant = procedure
 						(value) => !value || URL.canParse(value),
 						'Website must be a complete URL, for example https://restaurant.com',
 					),
+				timeZone: timeZoneSchema,
 				taxRate: z
 					.number()
 					.min(0, 'Tax rate cannot be negative')
@@ -3139,6 +3390,8 @@ export const updateRestaurant = procedure
 				trackInventoryByDefault: z.boolean(),
 				posCashCountingEnabled: z.boolean(),
 				storefrontStyle: storefrontStyleSchema,
+				storefrontBrandColor: storefrontColorSchema,
+				storefrontAccentColor: storefrontColorSchema,
 			})
 			.safeParse(input);
 		if (!result.success) {
@@ -3158,6 +3411,7 @@ export const updateRestaurant = procedure
 					logoUrl: values.logoUrl || null,
 					coverUrl: values.coverUrl || null,
 					website: values.website,
+					timeZone: values.timeZone,
 					currency: 'USD',
 					taxRate: Math.round(values.taxRate * 100),
 					receiptHeader: values.receiptHeader,
@@ -3165,6 +3419,8 @@ export const updateRestaurant = procedure
 					trackInventory: values.trackInventoryByDefault,
 					posCashCountingEnabled: values.posCashCountingEnabled,
 					storefrontStyle: values.storefrontStyle,
+					storefrontBrandColor: values.storefrontBrandColor,
+					storefrontAccentColor: values.storefrontAccentColor,
 				})
 				.where(eq(restaurants.id, business.id)),
 			// Cash counting is restaurant-wide. Other branch identity and stock
@@ -3172,7 +3428,12 @@ export const updateRestaurant = procedure
 			db
 				.update(restaurants)
 				.set({ posCashCountingEnabled: values.posCashCountingEnabled })
-				.where(eq(restaurants.parentRestaurantId, business.id)),
+				.where(
+					and(
+						eq(restaurants.parentRestaurantId, business.id),
+						isNull(restaurants.disabledAt),
+					),
+				),
 		]);
 		await writeAuditLogBestEffort({
 			restaurantId: business.id,
@@ -3183,9 +3444,12 @@ export const updateRestaurant = procedure
 			entityId: business.id,
 			metadata: {
 				taxRate: Math.round(values.taxRate * 100),
+				timeZone: values.timeZone,
 				trackInventoryByDefault: values.trackInventoryByDefault,
 				posCashCountingEnabled: values.posCashCountingEnabled,
 				storefrontStyle: values.storefrontStyle,
+				storefrontBrandColor: values.storefrontBrandColor,
+				storefrontAccentColor: values.storefrontAccentColor,
 				identityFieldsUpdated: true,
 			},
 			headers: context.headers,
@@ -3288,9 +3552,12 @@ export const setPrimaryBranch = procedure
 				.update(restaurants)
 				.set({ isPrimary: false })
 				.where(
-					or(
-						eq(restaurants.id, business.id),
-						eq(restaurants.parentRestaurantId, business.id),
+					and(
+						isNull(restaurants.disabledAt),
+						or(
+							eq(restaurants.id, business.id),
+							eq(restaurants.parentRestaurantId, business.id),
+						),
 					),
 				),
 			db
@@ -3306,6 +3573,121 @@ export const setPrimaryBranch = procedure
 			action: 'branch.primary_changed',
 			entityType: 'branch',
 			entityId: branch.id,
+			headers: context.headers,
+		});
+		return { id: branch.id };
+	});
+
+export const disableBranch = procedure
+	.input(z.object({ id: z.string().min(1) }))
+	.handler(async ({ context, input }) => {
+		const workspace = await requirePermission(context.headers, 'settings');
+		assertBusinessWideSettingsAccess(workspace);
+		const { allBranches, branches, business, user } = workspace;
+		const branch = allBranches.find((candidate) => candidate.id === input.id);
+		if (!branch || branch.parentRestaurantId !== business.id)
+			throw new ORPCError('BAD_REQUEST', {
+				message: 'The root restaurant location cannot be disabled',
+			});
+		if (branch.disabledAt)
+			throw new ORPCError('CONFLICT', {
+				message: 'This branch is already disabled',
+			});
+		const replacement = branch.isPrimary
+			? branches.find((candidate) => candidate.id !== branch.id)
+			: null;
+		if (branch.isPrimary && !replacement)
+			throw new ORPCError('CONFLICT', {
+				message: 'Make another branch available before disabling this one',
+			});
+		const disabledAt = new Date();
+		type DatabaseBatchItem = Parameters<typeof db.batch>[0][number];
+		const writes: DatabaseBatchItem[] = [
+			db
+				.update(restaurants)
+				.set({ disabledAt, isPrimary: false })
+				.where(
+					and(eq(restaurants.id, branch.id), isNull(restaurants.disabledAt)),
+				),
+		];
+		if (replacement)
+			writes.push(
+				db
+					.update(restaurants)
+					.set({ isPrimary: true })
+					.where(eq(restaurants.id, replacement.id)),
+			);
+		const [firstWrite, ...remainingWrites] = writes;
+		if (!firstWrite) throw new Error('Unable to disable branch');
+		await db.batch([firstWrite, ...remainingWrites]);
+		await writeAuditLogBestEffort({
+			restaurantId: business.id,
+			branchId: branch.id,
+			actorUserId: user.id,
+			actorType: 'staff',
+			action: 'branch.disabled',
+			entityType: 'branch',
+			entityId: branch.id,
+			metadata: { replacementPrimaryBranchId: replacement?.id ?? null },
+			headers: context.headers,
+		});
+		return { id: branch.id, disabledAt };
+	});
+
+export const enableBranch = procedure
+	.input(z.object({ id: z.string().min(1) }))
+	.handler(async ({ context, input }) => {
+		const workspace = await requirePermission(context.headers, 'settings');
+		assertBusinessWideSettingsAccess(workspace);
+		const { allBranches, business, user } = workspace;
+		const branch = allBranches.find((candidate) => candidate.id === input.id);
+		if (!branch || branch.parentRestaurantId !== business.id)
+			throw new ORPCError('BAD_REQUEST', { message: 'Branch not found' });
+		if (!branch.disabledAt)
+			throw new ORPCError('CONFLICT', {
+				message: 'This branch is already enabled',
+			});
+		await db
+			.update(restaurants)
+			.set({ disabledAt: null })
+			.where(eq(restaurants.id, branch.id));
+		await writeAuditLogBestEffort({
+			restaurantId: business.id,
+			branchId: branch.id,
+			actorUserId: user.id,
+			actorType: 'staff',
+			action: 'branch.enabled',
+			entityType: 'branch',
+			entityId: branch.id,
+			headers: context.headers,
+		});
+		return { id: branch.id };
+	});
+
+export const deleteBranch = procedure
+	.input(z.object({ id: z.string().min(1) }))
+	.handler(async ({ context, input }) => {
+		const workspace = await requirePermission(context.headers, 'settings');
+		assertBusinessWideSettingsAccess(workspace);
+		const { allBranches, business, user } = workspace;
+		const branch = allBranches.find((candidate) => candidate.id === input.id);
+		if (!branch || branch.parentRestaurantId !== business.id)
+			throw new ORPCError('BAD_REQUEST', {
+				message: 'The root restaurant location cannot be deleted',
+			});
+		if (branch.isPrimary)
+			throw new ORPCError('CONFLICT', {
+				message: 'Choose another primary branch before deleting this one',
+			});
+		await deleteBranchAndOperationalData(branch.id, business.id);
+		await writeAuditLogBestEffort({
+			restaurantId: business.id,
+			actorUserId: user.id,
+			actorType: 'staff',
+			action: 'branch.deleted',
+			entityType: 'branch',
+			entityId: branch.id,
+			metadata: { branchName: branch.name },
 			headers: context.headers,
 		});
 		return { id: branch.id };
@@ -3342,6 +3724,7 @@ export const updateOpeningHours = procedure
 			branchId: z.string().min(1),
 			useSharedOpeningHours: z.boolean(),
 			openingHours: openingHoursSchema,
+			timeFormat: timeFormatSchema,
 		}),
 	)
 	.handler(async ({ context, input }) => {
@@ -3360,9 +3743,12 @@ export const updateOpeningHours = procedure
 					useSharedOpeningHours: true,
 				})
 				.where(
-					or(
-						eq(restaurants.id, business.id),
-						eq(restaurants.parentRestaurantId, business.id),
+					and(
+						isNull(restaurants.disabledAt),
+						or(
+							eq(restaurants.id, business.id),
+							eq(restaurants.parentRestaurantId, business.id),
+						),
 					),
 				);
 		} else {
@@ -3374,6 +3760,12 @@ export const updateOpeningHours = procedure
 				})
 				.where(eq(restaurants.id, branch.id));
 		}
+		await db
+			.update(restaurants)
+			.set({
+				timeFormat: input.timeFormat,
+			})
+			.where(eq(restaurants.id, business.id));
 		await writeAuditLogBestEffort({
 			restaurantId: business.id,
 			branchId: branch.id,
@@ -3382,13 +3774,17 @@ export const updateOpeningHours = procedure
 			action: 'branch.opening_hours_updated',
 			entityType: 'branch',
 			entityId: branch.id,
-			metadata: { sharedAcrossLocations: input.useSharedOpeningHours },
+			metadata: {
+				sharedAcrossLocations: input.useSharedOpeningHours,
+				timeFormat: input.timeFormat,
+			},
 			headers: context.headers,
 		});
 		return {
 			branchId: branch.id,
 			useSharedOpeningHours: input.useSharedOpeningHours,
 			openingHours: input.openingHours,
+			timeFormat: input.timeFormat,
 		};
 	});
 
@@ -3396,6 +3792,7 @@ export const adminRouter = {
 	setupRestaurant,
 	overview,
 	inventory,
+	listItemCategoryFilters,
 	listItems,
 	listCategories,
 	createCategory,
@@ -3423,6 +3820,7 @@ export const adminRouter = {
 	createCustomer,
 	updateCustomer,
 	deleteCustomer,
+	setCustomerStatus,
 	getCustomerBalanceHistory,
 	adjustCustomerBalance,
 	profile,
@@ -3449,6 +3847,9 @@ export const adminRouter = {
 	createBranch,
 	updateBranch,
 	setPrimaryBranch,
+	disableBranch,
+	enableBranch,
+	deleteBranch,
 	setActiveBranch,
 	updateOpeningHours,
 };

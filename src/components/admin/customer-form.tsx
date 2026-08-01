@@ -33,6 +33,10 @@ export function CustomerForm({
 		},
 		onSubmit: async ({ value }) => {
 			setSubmitError(null);
+			if (!value.phone.trim() && !value.email.trim()) {
+				setSubmitError(m.customer_contact_required());
+				return;
+			}
 			try {
 				await onSubmit({
 					...value,

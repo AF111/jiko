@@ -2,59 +2,22 @@ import { env } from 'cloudflare:workers';
 import { createFileRoute } from '@tanstack/react-router';
 import { writeAuditLogBestEffort } from '#/lib/audit-log.server';
 import {
-	detectSupportedImageMime,
-	supportedImageMimeTypes,
-} from '#/lib/image-file';
+	ImageUploadError,
+	imageStorageScopes,
+	storeTenantImage,
+	type ImageStorageScope,
+} from '#/lib/image-storage.server';
+import { createResponsiveWebpVariants } from '#/lib/image-optimization.server';
 import { imagePublicBase } from '#/lib/image-url';
 import { requireWorkspace } from '#/orpc/workspace';
 
-const allowedTypes = new Set<string>(supportedImageMimeTypes);
-const extensions: Record<string, string> = {
-	'image/jpeg': 'jpg',
-	'image/png': 'png',
-	'image/webp': 'webp',
-	'image/avif': 'avif',
-};
-const MAX_TENANT_IMAGE_BYTES = 512 * 1024 * 1024;
-const MAX_TENANT_IMAGE_OBJECTS = 2_000;
-const imageScopes = ['items', 'categories', 'business', 'expenses'] as const;
-type ImageScope = (typeof imageScopes)[number];
-
 function canManageScope(
 	workspace: Awaited<ReturnType<typeof requireWorkspace>>,
-	scope: ImageScope,
+	scope: ImageStorageScope,
 ) {
 	if (scope === 'business') return workspace.permissions.includes('settings');
 	if (scope === 'expenses') return workspace.permissions.includes('expenses');
 	return workspace.permissions.includes('catalog');
-}
-
-async function hasTenantImageCapacity(
-	bucket: R2Bucket,
-	prefix: string,
-	incomingBytes: number,
-) {
-	let cursor: string | undefined;
-	let storedBytes = 0;
-	let storedObjects = 0;
-	do {
-		const page = await bucket.list({
-			prefix,
-			cursor,
-			limit: 1_000,
-		});
-		for (const object of page.objects) {
-			storedBytes += object.size;
-			storedObjects += 1;
-			if (
-				storedBytes + incomingBytes > MAX_TENANT_IMAGE_BYTES ||
-				storedObjects + 1 > MAX_TENANT_IMAGE_OBJECTS
-			)
-				return false;
-		}
-		cursor = page.truncated ? page.cursor : undefined;
-	} while (cursor);
-	return true;
 }
 
 async function upload({ request }: { request: Request }) {
@@ -75,82 +38,36 @@ async function upload({ request }: { request: Request }) {
 	}
 	const file = form.get('file');
 	const requestedScope = String(form.get('scope') || '');
-	const scope = imageScopes.find((candidate) => candidate === requestedScope);
+	const scope = imageStorageScopes.find(
+		(candidate) => candidate === requestedScope,
+	);
 	if (!scope || !canManageScope(workspace, scope))
 		return Response.json({ error: 'Invalid image scope' }, { status: 403 });
 	if (!file || typeof file === 'string' || typeof file.stream !== 'function') {
 		return Response.json({ error: 'Choose an image' }, { status: 400 });
 	}
-	if (!allowedTypes.has(file.type))
-		return Response.json(
-			{ error: 'Use JPG, PNG, WebP, or AVIF' },
-			{ status: 400 },
-		);
-	if (file.size > 5 * 1024 * 1024)
-		return Response.json(
-			{ error: 'Images must be 5 MB or smaller' },
-			{ status: 400 },
-		);
-	const contents = await file.arrayBuffer();
-	const detectedType = detectSupportedImageMime(contents);
-	if (!detectedType || detectedType !== file.type)
-		return Response.json(
-			{
-				error:
-					'The file contents do not match a supported JPG, PNG, WebP, or AVIF image',
-			},
-			{ status: 400 },
-		);
 
 	const runtime = env as unknown as {
-		JIKO_PUBLIC_BUCKET: R2Bucket;
+		JIKO_PUBLIC_BUCKET?: R2Bucket;
 		R2_PUBLIC_URL?: string;
 	};
-	if (!runtime.JIKO_PUBLIC_BUCKET) {
-		return Response.json(
-			{ error: 'Image storage is not configured' },
-			{ status: 503 },
-		);
-	}
+	let result: Awaited<ReturnType<typeof storeTenantImage>>;
 	try {
-		if (
-			!(await hasTenantImageCapacity(
-				runtime.JIKO_PUBLIC_BUCKET,
-				`${workspace.business.id}/`,
-				file.size,
-			))
-		)
-			return Response.json(
-				{
-					error:
-						'Image storage is full for this restaurant. Remove unused images or contact support.',
-				},
-				{ status: 413 },
-			);
-	} catch {
-		return Response.json(
-			{ error: 'Image storage capacity could not be checked' },
-			{ status: 503 },
-		);
-	}
-	const key = `${workspace.business.id}/${scope}/${crypto.randomUUID()}.${extensions[detectedType]}`;
-	try {
-		await runtime.JIKO_PUBLIC_BUCKET.put(key, contents, {
-			httpMetadata: {
-				contentType: detectedType,
-				cacheControl: 'public, max-age=31536000, immutable',
-			},
-			customMetadata: {
-				ownerId: workspace.user.id,
-				restaurantId: workspace.business.id,
-			},
+		result = await storeTenantImage({
+			bucket: runtime.JIKO_PUBLIC_BUCKET,
+			configuredPublicBase: runtime.R2_PUBLIC_URL,
+			file,
+			optimizeImage: createResponsiveWebpVariants,
+			ownerId: workspace.user.id,
+			requestUrl: request.url,
+			restaurantId: workspace.business.id,
+			scope,
 		});
 	} catch (cause) {
-		console.error('R2 image upload failed', cause);
-		return Response.json(
-			{ error: 'Image storage rejected the upload. Please try again.' },
-			{ status: 502 },
-		);
+		if (cause instanceof ImageUploadError)
+			return Response.json({ error: cause.message }, { status: cause.status });
+		console.error('Image upload failed', cause);
+		return Response.json({ error: 'Unable to upload image' }, { status: 500 });
 	}
 	await writeAuditLogBestEffort({
 		restaurantId: workspace.business.id,
@@ -159,16 +76,19 @@ async function upload({ request }: { request: Request }) {
 		actorType: 'staff',
 		action: 'image.uploaded',
 		entityType: 'image',
-		entityId: key,
+		entityId: result.key,
 		metadata: {
 			scope,
-			contentType: detectedType,
-			size: file.size,
+			contentType: result.contentType,
+			size: result.size,
 		},
 		headers: request.headers,
 	});
-	const base = imagePublicBase(request.url, runtime.R2_PUBLIC_URL);
-	return Response.json({ url: `${base}/${key}`, key });
+	return Response.json({
+		url: result.url,
+		key: result.key,
+		blurHash: result.blurHash,
+	});
 }
 
 async function removeUpload({ request }: { request: Request }) {
@@ -207,7 +127,7 @@ async function removeUpload({ request }: { request: Request }) {
 		return Response.json({ error: 'Invalid image URL' }, { status: 400 });
 	}
 	const [restaurantId, rawScope] = key.split('/');
-	const scope = imageScopes.find((candidate) => candidate === rawScope);
+	const scope = imageStorageScopes.find((candidate) => candidate === rawScope);
 	if (
 		restaurantId !== workspace.business.id ||
 		!scope ||
@@ -215,7 +135,23 @@ async function removeUpload({ request }: { request: Request }) {
 		key.includes('..')
 	)
 		return Response.json({ error: 'Image not found' }, { status: 404 });
-	await runtime.JIKO_PUBLIC_BUCKET.delete(key);
+	const keyParts = key.split('/');
+	const familyPrefix =
+		keyParts.length === 4 && keyParts[3]?.endsWith('.webp')
+			? `${keyParts.slice(0, 3).join('/')}/`
+			: null;
+	if (familyPrefix) {
+		const family = await runtime.JIKO_PUBLIC_BUCKET.list({
+			prefix: familyPrefix,
+			limit: 100,
+		});
+		if (family.objects.length)
+			await runtime.JIKO_PUBLIC_BUCKET.delete(
+				family.objects.map((object) => object.key),
+			);
+	} else {
+		await runtime.JIKO_PUBLIC_BUCKET.delete(key);
+	}
 	await writeAuditLogBestEffort({
 		restaurantId: workspace.business.id,
 		branchId: workspace.activeBranch.id,
@@ -224,7 +160,7 @@ async function removeUpload({ request }: { request: Request }) {
 		action: 'image.deleted',
 		entityType: 'image',
 		entityId: key,
-		metadata: { scope },
+		metadata: { scope, family: familyPrefix },
 		headers: request.headers,
 	});
 	return Response.json({ deleted: true });

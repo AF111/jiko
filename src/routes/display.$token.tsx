@@ -1,10 +1,10 @@
+import { ORPCError } from '@orpc/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
 import {
 	BellRing,
 	Check,
 	ChefHat,
-	Clock3,
 	Flame,
 	LoaderCircle,
 	ShieldCheck,
@@ -12,12 +12,13 @@ import {
 	UtensilsCrossed,
 	Volume2,
 	VolumeX,
+	WifiOff,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { DisplayHeader } from '#/components/display-header';
 import { playPosFeedback } from '#/lib/pos-feedback';
 import { orpc, type client as orpcClient } from '#/orpc/client';
 import { m } from '#/paraglide/messages';
-import { getLocale } from '#/paraglide/runtime';
 import {
 	KitchenOrderCard,
 	type KitchenStatus,
@@ -38,15 +39,23 @@ export const Route = createFileRoute('/display/$token')({
 type DisplayData = Awaited<ReturnType<typeof orpcClient.pos.displayData>>;
 type KitchenData = Extract<DisplayData, { type: 'kitchen' }>;
 
+function isDisplayAuthenticationError(error: unknown) {
+	return error instanceof ORPCError && error.code === 'UNAUTHORIZED';
+}
+
 function TokenDisplay() {
 	const { token } = Route.useParams();
 	const [now, setNow] = useState(() => new Date());
+	const [password, setPassword] = useState('');
+	const login = useMutation(orpc.pos.displayLogin.mutationOptions());
 	const query = useQuery({
 		...orpc.pos.displayData.queryOptions({ input: { token } }),
-		refetchInterval: 2500,
+		refetchInterval: (displayQuery) =>
+			isDisplayAuthenticationError(displayQuery.state.error) ? false : 2500,
 		refetchIntervalInBackground: true,
 		retry: false,
 	});
+	const authenticationRequired = isDisplayAuthenticationError(query.error);
 
 	useEffect(() => {
 		const interval = window.setInterval(() => setNow(new Date()), 1000);
@@ -65,19 +74,77 @@ function TokenDisplay() {
 			</div>
 		);
 
-	if (query.error || !query.data)
+	if (authenticationRequired)
 		return (
 			<div className="grid min-h-screen place-items-center bg-[var(--bg-dark)] p-6 text-white">
-				<div className="max-w-lg text-center">
-					<span className="mx-auto grid size-20 place-items-center rounded-[1.75rem] bg-white/8">
-						<UtensilsCrossed className="text-brand" size={34} />
+				<form
+					onSubmit={async (event) => {
+						event.preventDefault();
+						try {
+							await login.mutateAsync({ token, password });
+							setPassword('');
+							await query.refetch();
+						} catch {}
+					}}
+					className="w-full max-w-md rounded-[1.75rem] border border-white/10 bg-white/8 p-6 shadow-2xl backdrop-blur-xl sm:p-8"
+				>
+					<span className="mx-auto grid size-16 place-items-center rounded-2xl bg-white/8">
+						<ShieldCheck className="text-brand" size={30} />
 					</span>
-					<h1 className="mt-6 text-3xl font-black">
+					<h1 className="mt-5 text-center text-2xl font-black">
+						{m.display_password()}
+					</h1>
+					<p className="mt-2 text-center text-sm leading-6 text-white/55">
+						{m.display_password_hint()}
+					</p>
+					<input
+						autoFocus
+						type="password"
+						autoComplete="current-password"
+						minLength={8}
+						maxLength={32}
+						required
+						value={password}
+						onChange={(event) => setPassword(event.target.value.slice(0, 32))}
+						className="mt-5 h-14 w-full rounded-xl border border-white/15 bg-black/20 px-4 text-center font-mono text-2xl tracking-[0.22em] outline-none focus:border-brand"
+					/>
+					{login.isError && (
+						<p className="mt-3 text-center text-sm font-semibold text-red-300">
+							{login.error.message}
+						</p>
+					)}
+					<button
+						type="submit"
+						disabled={login.isPending || password.length < 8}
+						className="mt-5 inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand font-black text-white disabled:opacity-40"
+					>
+						{login.isPending && (
+							<LoaderCircle size={17} className="animate-spin" />
+						)}
+						{m.display_password_login()}
+					</button>
+				</form>
+			</div>
+		);
+
+	if (!query.data)
+		return (
+			<div className="grid min-h-screen place-items-center bg-[var(--bg-dark)] p-6 text-white">
+				<div className="w-full max-w-md rounded-[1.75rem] border border-white/10 bg-white/8 p-8 text-center shadow-2xl backdrop-blur-xl">
+					<WifiOff className="mx-auto text-rose-300" size={36} />
+					<h1 className="mt-5 text-2xl font-black">
 						{m.invalid_display_link()}
 					</h1>
-					<p className="mt-3 text-base leading-7 text-white/50">
-						{m.invalid_display_link_hint()}
+					<p className="mt-2 text-sm leading-6 text-white/55">
+						{query.error?.message ?? m.invalid_display_link_hint()}
 					</p>
+					<button
+						type="button"
+						onClick={() => query.refetch()}
+						className="mt-5 h-11 rounded-xl bg-white px-5 text-sm font-black text-neutral-900"
+					>
+						{m.try_again()}
+					</button>
 				</div>
 			</div>
 		);
@@ -87,7 +154,7 @@ function TokenDisplay() {
 			<KitchenTokenDisplay
 				token={token}
 				data={query.data}
-				refreshing={query.isFetching}
+				hasConnectionError={query.isError}
 				now={now}
 			/>
 		);
@@ -99,42 +166,18 @@ function TokenDisplay() {
 				<div className="absolute -left-40 -top-40 size-[34rem] rounded-full bg-orange-500/30 blur-[120px]" />
 				<div className="absolute -bottom-48 -right-40 size-[38rem] rounded-full bg-emerald-500/25 blur-[130px]" />
 			</div>
-			<header className="relative z-10 border-b border-white/8 bg-[var(--bg-dark)]/80 px-5 py-4 backdrop-blur-xl sm:px-8">
-				<div className="mx-auto flex max-w-[1600px] items-center gap-4">
-					{restaurant.logoUrl ? (
-						<div className="grid size-14 shrink-0 place-items-center overflow-hidden rounded-2xl bg-white p-1 shadow-xl">
-							<img
-								src={restaurant.logoUrl}
-								alt=""
-								className="size-full object-contain"
-							/>
-						</div>
-					) : (
-						<span className="grid size-14 shrink-0 place-items-center rounded-2xl bg-brand text-white shadow-xl shadow-secondary/20">
-							<UtensilsCrossed size={24} />
-						</span>
-					)}
-					<div className="min-w-0 flex-1">
-						<h1 className="truncate text-xl font-black sm:text-2xl">
-							{restaurant.name}
-						</h1>
-						<p className="truncate text-xs font-semibold text-white/45 sm:text-sm">
-							{query.data.branch.name} · {m.customer_order_display()}
-						</p>
-					</div>
-					<div className="hidden items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-2 text-xs font-bold text-white/60 sm:flex">
-						<span className="size-2 animate-pulse rounded-full bg-emerald-400" />
-						{m.live()}
-					</div>
-					<div className="flex items-center gap-2 font-mono text-lg font-black sm:text-2xl">
-						<Clock3 className="hidden text-brand sm:block" size={20} />
-						{now.toLocaleTimeString(getLocale(), {
-							hour: '2-digit',
-							minute: '2-digit',
-						})}
-					</div>
-				</div>
-			</header>
+			<DisplayHeader
+				logoUrl={restaurant.logoUrl}
+				fallbackIcon={<UtensilsCrossed size={22} />}
+				title={restaurant.name}
+				subtitle={`${
+					query.data.branch.showBranchName ? `${query.data.branch.name} · ` : ''
+				}${m.customer_order_display()}`}
+				now={now}
+				timeZone={query.data.branch.timeZone}
+				timeFormat={query.data.branch.timeFormat}
+				hasConnectionError={query.isError}
+			/>
 
 			<main className="relative z-10 mx-auto grid max-w-[1600px] gap-5 p-4 sm:p-7 lg:grid-cols-2">
 				<DisplayColumn
@@ -153,7 +196,7 @@ function TokenDisplay() {
 				/>
 			</main>
 			<footer className="relative z-10 flex items-center justify-center gap-2 px-5 pb-5 text-xs font-semibold text-white/25">
-				<ShieldCheck size={14} /> {m.display_read_only()} · Jiko
+				<ShieldCheck size={14} /> {m.powered_by()} · Jiko
 			</footer>
 		</div>
 	);
@@ -162,12 +205,12 @@ function TokenDisplay() {
 function KitchenTokenDisplay({
 	token,
 	data,
-	refreshing,
+	hasConnectionError,
 	now,
 }: {
 	token: string;
 	data: KitchenData;
-	refreshing: boolean;
+	hasConnectionError: boolean;
 	now: Date;
 }) {
 	const client = useQueryClient();
@@ -232,29 +275,18 @@ function KitchenTokenDisplay({
 
 	return (
 		<div className="min-h-screen bg-[var(--bg-dark)] text-neutral-900">
-			<header className="sticky top-0 z-30 border-b border-white/10 bg-[var(--bg-dark)]/95 px-4 py-3 text-white backdrop-blur-xl sm:px-6">
-				<div className="mx-auto flex max-w-[1800px] items-center gap-3">
-					{data.restaurant.logoUrl ? (
-						<span className="grid size-11 shrink-0 place-items-center overflow-hidden rounded-2xl bg-white p-1">
-							<img
-								src={data.restaurant.logoUrl}
-								alt=""
-								className="size-full object-contain"
-							/>
-						</span>
-					) : (
-						<span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-brand text-white">
-							<ChefHat size={22} />
-						</span>
-					)}
-					<div className="min-w-0 flex-1">
-						<h1 className="truncate text-base font-black sm:text-lg">
-							{data.restaurant.name} · {m.kitchen()}
-						</h1>
-						<p className="truncate text-xs text-white/50">
-							{data.branch.name} · {m.kitchen_display_description()}
-						</p>
-					</div>
+			<DisplayHeader
+				logoUrl={data.restaurant.logoUrl}
+				fallbackIcon={<ChefHat size={22} />}
+				title={`${data.restaurant.name} · ${m.kitchen()}`}
+				subtitle={`${
+					data.branch.showBranchName ? `${data.branch.name} · ` : ''
+				}${m.kitchen_display_description()}`}
+				now={now}
+				timeZone={data.branch.timeZone}
+				timeFormat={data.branch.timeFormat}
+				hasConnectionError={hasConnectionError}
+				controls={
 					<button
 						type="button"
 						onClick={() => {
@@ -266,30 +298,16 @@ function KitchenTokenDisplay({
 					>
 						{sound ? <Volume2 size={18} /> : <VolumeX size={18} />}
 					</button>
-					<div className="hidden h-11 items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3 sm:flex">
-						<Clock3 size={16} className="text-brand" />
-						<span className="font-mono text-sm font-bold">
-							{now.toLocaleTimeString(getLocale(), {
-								hour: '2-digit',
-								minute: '2-digit',
-								second: '2-digit',
-							})}
-						</span>
-					</div>
-				</div>
-			</header>
+				}
+			/>
 			<main className="mx-auto max-w-[1800px] p-3 sm:p-5">
-				<div className="mb-3 flex min-h-6 items-center justify-between gap-3 px-1">
-					<p className="text-xs font-semibold text-white/45">
-						<span className="mr-2 inline-block size-2 animate-pulse rounded-full bg-emerald-400" />
-						{refreshing ? m.refreshing() : m.updated_just_now()}
-					</p>
-					{feedback && (
+				{feedback && (
+					<div className="mb-3 flex justify-end px-1">
 						<p className="rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-white/75">
 							{feedback}
 						</p>
-					)}
-				</div>
+					</div>
+				)}
 				<div className="grid items-start gap-3 xl:grid-cols-3">
 					{columns.map(({ status, title, icon: Icon }) => {
 						const orders = data.orders.filter(

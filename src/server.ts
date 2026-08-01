@@ -6,6 +6,7 @@ import { normalizeCountryCode } from '#/lib/country';
 import { release } from '#/lib/release';
 import { isAllowedRpcMethod, safeRequestLogPath } from '#/lib/request-log';
 import { paraglideMiddleware } from '#/paraglide/server';
+import { ORPCInstrumentation } from '@orpc/otel';
 
 import { handleStagingAccess } from './env-access';
 
@@ -23,6 +24,8 @@ export default Sentry.withSentry(
 			// httpBodies: [],
 		},
 		environment: __APP_ENV__,
+		release: __SENTRY_RELEASE__,
+		openTelemetryInstrumentations: [new ORPCInstrumentation()],
 	}),
 	wrapFetchWithSentry({
 		async fetch(request) {

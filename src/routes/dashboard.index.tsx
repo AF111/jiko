@@ -54,10 +54,7 @@ import {
 	PageHeader,
 	PageLoading,
 } from '#/components/admin/admin-ui';
-import {
-	orderDateInTimeZone,
-	resolvedIsoDateRange,
-} from '#/lib/business-rules';
+import { orderDateUtc, resolvedIsoDateRange } from '#/lib/business-rules';
 import { localizedText } from '#/lib/localized-text';
 import { orpc, type client as orpcClient } from '#/orpc/client';
 import { m } from '#/paraglide/messages';
@@ -154,25 +151,14 @@ function OverviewPage() {
 		return null;
 	}
 
-	return (
-		<RestaurantOverview
-			timeZone={parent.activeBranch?.timeZone ?? parent.restaurant.timeZone}
-			activeBranchId={parent.activeBranch?.id}
-		/>
-	);
+	return <RestaurantOverview activeBranchId={parent.activeBranch?.id} />;
 }
 
-function RestaurantOverview({
-	timeZone,
-	activeBranchId,
-}: {
-	timeZone: string;
-	activeBranchId?: string;
-}) {
+function RestaurantOverview({ activeBranchId }: { activeBranchId?: string }) {
 	const search = Route.useSearch();
 	const navigate = useNavigate({ from: Route.fullPath });
 	const preset = search.range ?? 'today';
-	const today = orderDateInTimeZone(new Date(), timeZone);
+	const today = orderDateUtc(new Date());
 	const range = presetDateRange(preset, today, search.from, search.to);
 	const query = useQuery({
 		...orpc.admin.overview.queryOptions({

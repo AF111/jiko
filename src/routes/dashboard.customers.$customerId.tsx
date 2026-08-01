@@ -4,6 +4,7 @@ import {
 	ArrowDown,
 	ArrowLeft,
 	ArrowUp,
+	Ban,
 	Coins,
 	DollarSign,
 	Gift,
@@ -11,6 +12,7 @@ import {
 	Trash2,
 	Users,
 	WalletCards,
+	ShieldCheck,
 	X,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -49,6 +51,7 @@ function EditCustomerPage() {
 	);
 	const update = useMutation(orpc.admin.updateCustomer.mutationOptions());
 	const remove = useMutation(orpc.admin.deleteCustomer.mutationOptions());
+	const setStatus = useMutation(orpc.admin.setCustomerStatus.mutationOptions());
 	const adjust = useMutation(
 		orpc.admin.adjustCustomerBalance.mutationOptions(),
 	);
@@ -216,19 +219,74 @@ function EditCustomerPage() {
 					</div>
 				</div>
 			</div>
-			<Card className="mt-6 border-primary/30">
+			<Card className="mt-6 border-amber-200">
 				<CardHeader
-					title={m.delete_customer()}
-					description={m.delete_customer_description()}
+					title={
+						customer.status === 'banned' ? m.banned_customer() : m.active()
+					}
+					description={m.ban_customer_description()}
 					action={
 						<button
 							type="button"
+							disabled={setStatus.isPending}
+							onClick={async () => {
+								try {
+									const status =
+										customer.status === 'banned' ? 'active' : 'banned';
+									await setStatus.mutateAsync({ id: customer.id, status });
+									await Promise.all([
+										queryClient.invalidateQueries({
+											queryKey: orpc.admin.getCustomer.key(),
+										}),
+										queryClient.invalidateQueries({
+											queryKey: orpc.admin.listCustomers.key(),
+										}),
+									]);
+									notifySuccess(
+										status === 'banned'
+											? m.customer_banned()
+											: m.customer_unbanned(),
+									);
+								} catch (cause) {
+									notifyError(cause, m.unable_save_customer());
+								}
+							}}
+							className={
+								customer.status === 'banned'
+									? 'ui-button ui-button--secondary'
+									: 'ui-button border-amber-300 bg-amber-50 text-amber-800'
+							}
+						>
+							{customer.status === 'banned' ? (
+								<ShieldCheck size={15} />
+							) : (
+								<Ban size={15} />
+							)}
+							{customer.status === 'banned'
+								? m.unban_customer()
+								: m.ban_customer()}
+						</button>
+					}
+				/>
+			</Card>
+			<Card className="mt-6 border-primary/30">
+				<CardHeader
+					title={m.delete_customer()}
+					description={
+						customer.hasOrders
+							? m.delete_customer_blocked_orders()
+							: m.delete_customer_description()
+					}
+					action={
+						<button
+							type="button"
+							disabled={customer.hasOrders}
 							onClick={() => {
 								setDeleteError('');
 								remove.reset();
 								setDeleting(true);
 							}}
-							className="ui-button ui-button--danger"
+							className="ui-button ui-button--danger disabled:cursor-not-allowed disabled:opacity-40"
 						>
 							<Trash2 size={15} /> {m.delete_customer()}
 						</button>

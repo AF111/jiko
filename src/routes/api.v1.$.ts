@@ -5,6 +5,7 @@ import { OpenAPIReferencePlugin } from '@orpc/openapi/plugins';
 import { ZodToJsonSchemaConverter } from '@orpc/zod/zod4';
 import { createFileRoute } from '@tanstack/react-router';
 import { publicApiRouter } from '#/orpc/router/public-api';
+import { getORPCRequestContextProps } from '#/orpc/server';
 
 const handler = new OpenAPIHandler(publicApiRouter, {
 	plugins: [
@@ -18,7 +19,7 @@ const handler = new OpenAPIHandler(publicApiRouter, {
 					version: '1.0.0',
 					description: 'Manage restaurant data using a scoped API key.',
 				},
-				security: [{ apiKey: [] }],
+				security: [{ apiKey: [], branchId: [] }],
 				components: {
 					securitySchemes: {
 						apiKey: {
@@ -26,6 +27,13 @@ const handler = new OpenAPIHandler(publicApiRouter, {
 							in: 'header',
 							name: 'x-api-key',
 							description: 'A scoped key created in Restaurant settings.',
+						},
+						branchId: {
+							type: 'apiKey',
+							in: 'header',
+							name: 'branch-id',
+							description:
+								'The required location ID for this request. The API key must be assigned to this location.',
 						},
 					},
 				},
@@ -37,7 +45,7 @@ const handler = new OpenAPIHandler(publicApiRouter, {
 async function handle({ request }: { request: Request }) {
 	const { response } = await handler.handle(request, {
 		prefix: '/api/v1',
-		context: { headers: request.headers },
+		context: getORPCRequestContextProps({ request }),
 	});
 
 	return response ?? new Response('Not Found', { status: 404 });

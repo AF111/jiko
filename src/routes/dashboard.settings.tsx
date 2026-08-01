@@ -15,7 +15,6 @@ import {
 	MonitorUp,
 	Pencil,
 	Plus,
-	ShieldX,
 	Trash2,
 	X,
 } from 'lucide-react';
@@ -41,7 +40,10 @@ import { BrandedQrCode } from '#/components/admin/branded-qr-code';
 import { DeleteConfirmDialog } from '#/components/admin/delete-confirm-dialog';
 import { ImageUpload } from '#/components/admin/image-upload';
 import { LocalizedTextField } from '#/components/admin/localized-text-field';
-import { StorefrontStylePicker } from '#/components/storefront/storefront-style-picker';
+import {
+	StorefrontStylePicker,
+	StorefrontThemePicker,
+} from '#/components/storefront/storefront-style-picker';
 import {
 	type ApiAccess,
 	type ApiResource,
@@ -53,9 +55,11 @@ import { notifySuccess } from '#/lib/feedback';
 import type { LocalizedText } from '#/lib/localized-text';
 import type { StorefrontStyle } from '#/lib/storefront-style';
 import {
+	formatOpeningTime,
 	type OpeningHourDay,
 	type OpeningHours,
 	openingHourDays,
+	type TimeFormat,
 } from '#/lib/opening-hours';
 import { orpc, type client as orpcClient } from '#/orpc/client';
 import { m } from '#/paraglide/messages';
@@ -145,10 +149,12 @@ export type SettingsBranch = Awaited<
 export function OpeningHoursSection({
 	branches,
 	useSharedOpeningHours: initialShared,
+	timeFormat: initialTimeFormat,
 	fixedBranchId,
 }: {
 	branches: SettingsBranch[];
 	useSharedOpeningHours: boolean;
+	timeFormat: TimeFormat;
 	fixedBranchId?: string;
 }) {
 	const client = useQueryClient();
@@ -159,6 +165,7 @@ export function OpeningHoursSection({
 	const [hours, setHours] = useState<OpeningHours | null>(
 		(selected?.openingHours as OpeningHours) ?? null,
 	);
+	const [timeFormat, setTimeFormat] = useState<TimeFormat>(initialTimeFormat);
 	const [feedback, setFeedback] = useState<{
 		kind: 'success' | 'error';
 		message: string;
@@ -191,23 +198,25 @@ export function OpeningHoursSection({
 			{feedback && <Feedback {...feedback} />}
 			<Card>
 				<div className="flex flex-wrap items-center justify-between gap-4 border-b p-5">
-					<label className="flex items-start gap-3">
-						<input
-							type="checkbox"
-							checked={shared}
-							onChange={(event) => setShared(event.target.checked)}
-							className="mt-1 size-4 accent-brand"
-						/>
-						<span>
-							<span className="block text-sm font-bold">
-								{m.same_hours_all_branches()}
+					{branches.length > 1 && (
+						<label className="flex items-start gap-3">
+							<input
+								type="checkbox"
+								checked={shared}
+								onChange={(event) => setShared(event.target.checked)}
+								className="mt-1 size-4 accent-brand"
+							/>
+							<span>
+								<span className="block text-sm font-bold">
+									{m.same_hours_all_branches()}
+								</span>
+								<span className="mt-1 block text-xs text-neutral-500">
+									{m.same_hours_all_branches_hint()}
+								</span>
 							</span>
-							<span className="mt-1 block text-xs text-neutral-500">
-								{m.same_hours_all_branches_hint()}
-							</span>
-						</span>
-					</label>
-					{!shared && !fixedBranchId && (
+						</label>
+					)}
+					{branches.length > 1 && !shared && !fixedBranchId && (
 						<select
 							value={selected.id}
 							onChange={(event) => setBranchId(event.target.value)}
@@ -221,6 +230,34 @@ export function OpeningHoursSection({
 						</select>
 					)}
 				</div>
+				<div className="flex justify-end border-b p-5">
+					<div>
+						<span className="block text-sm font-bold">{m.time_format()}</span>
+						<fieldset className="mt-2 inline-flex h-11 rounded-xl border bg-neutral-100 p-1">
+							<legend className="sr-only">{m.time_format()}</legend>
+							{(['12h', '24h'] as const).map((value) => (
+								<label
+									key={value}
+									className={`grid min-w-16 cursor-pointer place-items-center rounded-lg px-3 text-sm font-bold ${
+										timeFormat === value
+											? 'bg-white text-neutral-950 shadow-sm'
+											: 'text-neutral-500'
+									}`}
+								>
+									<input
+										type="radio"
+										name="time-format"
+										value={value}
+										checked={timeFormat === value}
+										onChange={() => setTimeFormat(value)}
+										className="sr-only"
+									/>
+									{value === '12h' ? m.twelve_hour() : m.twenty_four_hour()}
+								</label>
+							))}
+						</fieldset>
+					</div>
+				</div>
 				<div className="divide-y px-5">
 					{openingHourDays.map((day, index) => {
 						const period = hours[day];
@@ -233,23 +270,17 @@ export function OpeningHoursSection({
 								className="grid min-h-16 items-center gap-3 py-3 sm:grid-cols-[1fr_120px_120px_100px]"
 							>
 								<span className="text-sm font-bold capitalize">{dayLabel}</span>
-								<input
-									type="time"
+								<ClockInput
 									value={period.open}
 									disabled={period.closed}
-									onChange={(event) =>
-										updateDay(day, { open: event.target.value })
-									}
-									className="h-10 rounded-xl border px-3 text-sm disabled:bg-neutral-100"
+									timeFormat={timeFormat}
+									onChange={(open) => updateDay(day, { open })}
 								/>
-								<input
-									type="time"
+								<ClockInput
 									value={period.close}
 									disabled={period.closed}
-									onChange={(event) =>
-										updateDay(day, { close: event.target.value })
-									}
-									className="h-10 rounded-xl border px-3 text-sm disabled:bg-neutral-100"
+									timeFormat={timeFormat}
+									onChange={(close) => updateDay(day, { close })}
 								/>
 								<label className="flex items-center gap-2 text-sm font-semibold">
 									<input
@@ -277,6 +308,7 @@ export function OpeningHoursSection({
 									branchId: selected.id,
 									useSharedOpeningHours: shared,
 									openingHours: hours,
+									timeFormat,
 								});
 								await client.invalidateQueries();
 								setFeedback({ kind: 'success', message: m.hours_saved() });
@@ -297,6 +329,38 @@ export function OpeningHoursSection({
 				</div>
 			</Card>
 		</section>
+	);
+}
+
+function timeZoneOptions(current: string) {
+	const supported = Intl.supportedValuesOf?.('timeZone') ?? [];
+	return [...new Set([current, 'UTC', ...supported])].sort();
+}
+
+function ClockInput({
+	value,
+	disabled,
+	timeFormat,
+	onChange,
+}: {
+	value: string;
+	disabled: boolean;
+	timeFormat: TimeFormat;
+	onChange: (value: string) => void;
+}) {
+	return (
+		<label className="block">
+			<input
+				type="time"
+				value={value}
+				disabled={disabled}
+				onChange={(event) => onChange(event.target.value)}
+				className="h-10 w-full rounded-xl border px-3 text-sm disabled:bg-neutral-100"
+			/>
+			<span className="mt-1 block text-center text-[11px] font-semibold text-neutral-500">
+				{formatOpeningTime(value, timeFormat, getLocale())}
+			</span>
+		</label>
 	);
 }
 
@@ -367,7 +431,7 @@ export function DiningSetupSection({
 						{m.floors_tables_hint()}
 					</p>
 				</div>
-				{!fixedBranchId && (
+				{branches.length > 1 && !fixedBranchId && (
 					<label>
 						<span className="mb-1 block text-xs font-bold text-neutral-400">
 							{m.branch()}
@@ -918,21 +982,23 @@ function MenuQrCodeSection({
 			<Card>
 				<div className="grid gap-6 p-5 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center lg:p-7">
 					<div>
-						<label className="block text-xs font-bold text-neutral-500">
-							{m.menu_qr_destination()}
-							<select
-								value={branchSlug}
-								onChange={(event) => setBranchSlug(event.target.value)}
-								className="mt-1.5 h-11 w-full rounded-xl border border-neutral-200 bg-white px-3 text-sm font-bold outline-none focus:border-brand"
-							>
-								<option value="">{m.default_menu()}</option>
-								{branches.map((branch) => (
-									<option key={branch.id} value={branch.slug}>
-										{branch.name}
-									</option>
-								))}
-							</select>
-						</label>
+						{branches.length > 1 && (
+							<label className="block text-xs font-bold text-neutral-500">
+								{m.menu_qr_destination()}
+								<select
+									value={branchSlug}
+									onChange={(event) => setBranchSlug(event.target.value)}
+									className="mt-1.5 h-11 w-full rounded-xl border border-neutral-200 bg-white px-3 text-sm font-bold outline-none focus:border-brand"
+								>
+									<option value="">{m.default_menu()}</option>
+									{branches.map((branch) => (
+										<option key={branch.id} value={branch.slug}>
+											{branch.name}
+										</option>
+									))}
+								</select>
+							</label>
+						)}
 						<div className="mt-4 rounded-2xl border border-neutral-200 bg-neutral-50 p-4">
 							<p className="text-xs font-black uppercase tracking-wide text-neutral-400">
 								{selectedName}
@@ -1004,17 +1070,17 @@ export function CustomerDisplayLinksSection({
 	const create = useMutation(
 		orpc.pos.createCustomerDisplayToken.mutationOptions(),
 	);
-	const revoke = useMutation(
-		orpc.pos.revokeCustomerDisplayToken.mutationOptions(),
+	const remove = useMutation(
+		orpc.pos.deleteCustomerDisplayToken.mutationOptions(),
 	);
-	const revokeAll = useMutation(
-		orpc.pos.revokeAllCustomerDisplayTokens.mutationOptions(),
+	const removeAll = useMutation(
+		orpc.pos.deleteAllCustomerDisplayTokens.mutationOptions(),
 	);
 	const refresh = () =>
 		client.invalidateQueries({
 			queryKey: orpc.pos.listCustomerDisplayTokens.key(),
 		});
-	const active = query.data?.filter((token) => !token.revokedAt) ?? [];
+	const active = query.data ?? [];
 	return (
 		<section id="display-links" className="mt-8 scroll-mt-24">
 			<div className="mb-4 flex flex-wrap items-end justify-between gap-3">
@@ -1027,38 +1093,46 @@ export function CustomerDisplayLinksSection({
 				{active.length > 1 && (
 					<button
 						type="button"
-						disabled={revokeAll.isPending}
+						disabled={removeAll.isPending}
 						onClick={async () => {
-							if (!window.confirm(m.revoke_display_link_confirm())) return;
-							await revokeAll.mutateAsync({});
+							if (!window.confirm(m.delete_display_link_confirm())) return;
+							await removeAll.mutateAsync({});
 							await refresh();
-							setFeedback({ kind: 'success', message: m.revoked() });
+							setFeedback({ kind: 'success', message: m.deleted() });
 						}}
 						className="inline-flex h-10 items-center gap-2 rounded-xl border border-red-200 bg-white px-4 text-sm font-bold text-red-600 disabled:opacity-50"
 					>
-						<ShieldX size={16} /> {m.revoke_all()}
+						<Trash2 size={16} /> {m.delete_all()}
 					</button>
 				)}
 			</div>
 			{feedback && <Feedback {...feedback} />}
 			<Card>
-				<div className="grid gap-3 border-b border-ui-border bg-surface-muted p-5 md:grid-cols-[1fr_1fr_auto]">
-					<label>
-						<span className="mb-1.5 block text-xs font-bold text-neutral-500">
-							{m.select_branch()}
-						</span>
-						<select
-							value={branchId}
-							onChange={(event) => setBranchId(event.target.value)}
-							className="h-11 w-full rounded-xl border border-neutral-200 bg-white px-3 text-sm font-semibold outline-none focus:border-brand"
-						>
-							{branches.map((branch) => (
-								<option key={branch.id} value={branch.id}>
-									{branch.name}
-								</option>
-							))}
-						</select>
-					</label>
+				<div
+					className={`grid gap-3 border-b border-ui-border bg-surface-muted p-5 ${
+						branches.length > 1
+							? 'md:grid-cols-[1fr_1fr_auto]'
+							: 'md:grid-cols-[1fr_auto]'
+					}`}
+				>
+					{branches.length > 1 && (
+						<label>
+							<span className="mb-1.5 block text-xs font-bold text-neutral-500">
+								{m.select_branch()}
+							</span>
+							<select
+								value={branchId}
+								onChange={(event) => setBranchId(event.target.value)}
+								className="h-11 w-full rounded-xl border border-neutral-200 bg-white px-3 text-sm font-semibold outline-none focus:border-brand"
+							>
+								{branches.map((branch) => (
+									<option key={branch.id} value={branch.id}>
+										{branch.name}
+									</option>
+								))}
+							</select>
+						</label>
+					)}
 					<label>
 						<span className="mb-1.5 block text-xs font-bold text-neutral-500">
 							{m.display_name()}
@@ -1162,13 +1236,7 @@ export function CustomerDisplayLinksSection({
 								key={token.id}
 								className="flex flex-wrap items-center gap-3 p-4"
 							>
-								<span
-									className={`grid size-10 place-items-center rounded-xl ${
-										token.revokedAt
-											? 'bg-neutral-100 text-neutral-400'
-											: 'bg-success-tint text-success'
-									}`}
-								>
+								<span className="grid size-10 place-items-center rounded-xl bg-success-tint text-success">
 									<MonitorUp size={17} />
 								</span>
 								<div className="min-w-40 flex-1">
@@ -1178,34 +1246,26 @@ export function CustomerDisplayLinksSection({
 										{new Date(token.createdAt).toLocaleDateString(getLocale())}
 									</p>
 								</div>
-								<span
-									className={`rounded-full px-2.5 py-1 text-xs font-bold ${
-										token.revokedAt
-											? 'bg-neutral-100 text-neutral-500'
-											: 'bg-success-tint text-success'
-									}`}
-								>
-									{token.revokedAt ? m.revoked() : m.live()}
+								<span className="rounded-full bg-success-tint px-2.5 py-1 text-xs font-bold text-success">
+									{m.live()}
 								</span>
-								{!token.revokedAt && (
-									<button
-										type="button"
-										disabled={revoke.isPending}
-										onClick={async () => {
-											if (!window.confirm(m.revoke_display_link_confirm()))
-												return;
-											await revoke.mutateAsync({ id: token.id });
-											await refresh();
-											setFeedback({
-												kind: 'success',
-												message: m.revoked(),
-											});
-										}}
-										className="inline-flex h-9 items-center gap-2 rounded-lg border border-red-200 px-3 text-xs font-bold text-red-600 disabled:opacity-50"
-									>
-										<ShieldX size={14} /> {m.revoke()}
-									</button>
-								)}
+								<button
+									type="button"
+									disabled={remove.isPending}
+									onClick={async () => {
+										if (!window.confirm(m.delete_display_link_confirm()))
+											return;
+										await remove.mutateAsync({ id: token.id });
+										await refresh();
+										setFeedback({
+											kind: 'success',
+											message: m.deleted(),
+										});
+									}}
+									className="inline-flex h-9 items-center gap-2 rounded-lg border border-red-200 px-3 text-xs font-bold text-red-600 disabled:opacity-50"
+								>
+									<Trash2 size={14} /> {m.delete()}
+								</button>
 							</div>
 						))}
 					</div>
@@ -1722,6 +1782,7 @@ function RestaurantForm({
 		logoUrl: string | null;
 		coverUrl: string | null;
 		website: string;
+		timeZone: string;
 		defaultCurrency: string;
 		taxRate: number;
 		receiptHeader: string;
@@ -1729,6 +1790,8 @@ function RestaurantForm({
 		trackInventoryByDefault: boolean;
 		posCashCountingEnabled: boolean;
 		storefrontStyle: StorefrontStyle;
+		storefrontBrandColor: string;
+		storefrontAccentColor: string;
 	};
 	onSubmit: (value: {
 		name: string;
@@ -1736,12 +1799,15 @@ function RestaurantForm({
 		logoUrl: string;
 		coverUrl: string;
 		website: string;
+		timeZone: string;
 		taxRate: number;
 		receiptHeader: string;
 		receiptFooter: string;
 		trackInventoryByDefault: boolean;
 		posCashCountingEnabled: boolean;
 		storefrontStyle: StorefrontStyle;
+		storefrontBrandColor: string;
+		storefrontAccentColor: string;
 	}) => Promise<unknown>;
 }) {
 	const form = useAppForm({
@@ -1751,12 +1817,15 @@ function RestaurantForm({
 			logoUrl: value.logoUrl ?? '',
 			coverUrl: value.coverUrl ?? '',
 			website: value.website,
+			timeZone: value.timeZone,
 			taxRate: value.taxRate / 100,
 			receiptHeader: value.receiptHeader,
 			receiptFooter: value.receiptFooter,
 			trackInventoryByDefault: value.trackInventoryByDefault,
 			posCashCountingEnabled: value.posCashCountingEnabled,
 			storefrontStyle: value.storefrontStyle,
+			storefrontBrandColor: value.storefrontBrandColor,
+			storefrontAccentColor: value.storefrontAccentColor,
 		},
 		onSubmit: async ({ value: input }) => onSubmit(input),
 	});
@@ -1819,6 +1888,24 @@ function RestaurantForm({
 							/>
 						)}
 					/>
+					<form.Subscribe
+						selector={(state) => ({
+							brandColor: state.values.storefrontBrandColor,
+							accentColor: state.values.storefrontAccentColor,
+						})}
+						children={({ brandColor, accentColor }) => (
+							<StorefrontThemePicker
+								brandColor={brandColor}
+								accentColor={accentColor}
+								onBrandColorChange={(next) =>
+									form.setFieldValue('storefrontBrandColor', next)
+								}
+								onAccentColorChange={(next) =>
+									form.setFieldValue('storefrontAccentColor', next)
+								}
+							/>
+						)}
+					/>
 					<form.AppField
 						name="website"
 						validators={{
@@ -1828,6 +1915,26 @@ function RestaurantForm({
 									: m.website_url_required(),
 						}}
 						children={(field) => <field.TextField label={m.website()} />}
+					/>
+					<form.AppField
+						name="timeZone"
+						children={(field) => (
+							<label className="text-sm font-semibold">
+								{m.time_zone()}
+								<select
+									value={field.state.value}
+									onChange={(event) => field.handleChange(event.target.value)}
+									onBlur={field.handleBlur}
+									className="ui-control mt-2"
+								>
+									{timeZoneOptions(field.state.value).map((zone) => (
+										<option key={zone} value={zone}>
+											{zone.replaceAll('_', ' ')}
+										</option>
+									))}
+								</select>
+							</label>
+						)}
 					/>
 					<label className="text-sm font-semibold">
 						{m.currency()}

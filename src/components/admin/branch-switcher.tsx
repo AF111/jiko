@@ -24,7 +24,7 @@ export function BranchSwitcher({
 	const update = useMutation(orpc.admin.setActiveBranch.mutationOptions());
 	const [error, setError] = useState('');
 
-	if (!branches.length) return null;
+	if (branches.length <= 1) return null;
 
 	return (
 		<div className="relative w-36 sm:w-44">

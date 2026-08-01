@@ -262,7 +262,18 @@ function OrderDetailPage() {
 										{line.quantity}×
 									</span>
 									<div className="flex min-w-0 flex-1 flex-col">
-										<p className="font-black">{contentText(line.itemName)}</p>
+										{line.itemSlug ? (
+											<Link
+												from={Route.fullPath}
+												to="/dashboard/items/$itemSlug"
+												params={{ itemSlug: line.itemSlug }}
+												className="font-black text-foreground underline-offset-4 hover:text-brand hover:underline"
+											>
+												{contentText(line.itemName)}
+											</Link>
+										) : (
+											<p className="font-black">{contentText(line.itemName)}</p>
+										)}
 										{line.modifiers.length > 0 && (
 											<div className="mt-2 flex flex-wrap gap-1">
 												{line.modifiers.map((modifier) => (

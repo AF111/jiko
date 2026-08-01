@@ -1,0 +1,1 @@
+ALTER TABLE `restaurants` ADD `disabled_at` integer;

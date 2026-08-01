@@ -3,7 +3,10 @@ import { motion, useScroll, useTransform } from 'framer-motion';
 import { MapPin, UtensilsCrossed } from 'lucide-react';
 import type { ReactNode } from 'react';
 import ParaglideLocaleSwitcher from '#/components/locale-switcher';
+import { ResponsiveImage } from '#/components/responsive-image';
 import type { getPublicRestaurant } from '#/data/restaurants.functions';
+import { responsiveImageSrcSet } from '#/lib/image-variants';
+import { storefrontThemeStyle } from '#/lib/storefront-theme';
 import { m } from '#/paraglide/messages';
 
 type PublicRestaurant = NonNullable<
@@ -25,26 +28,35 @@ export function StorefrontShell({
 	accountActive: boolean;
 	children: ReactNode;
 }) {
-	return restaurant.storefrontStyle === 'market' ? (
-		<MarketShell
-			restaurant={restaurant}
-			branchSlug={branchSlug}
-			aboutActive={aboutActive}
-			menuActive={menuActive}
-			accountActive={accountActive}
+	return (
+		<div
+			style={storefrontThemeStyle({
+				brandColor: restaurant.storefrontBrandColor,
+				accentColor: restaurant.storefrontAccentColor,
+			})}
 		>
-			{children}
-		</MarketShell>
-	) : (
-		<ShowcaseShell
-			restaurant={restaurant}
-			branchSlug={branchSlug}
-			aboutActive={aboutActive}
-			menuActive={menuActive}
-			accountActive={accountActive}
-		>
-			{children}
-		</ShowcaseShell>
+			{restaurant.storefrontStyle === 'market' ? (
+				<MarketShell
+					restaurant={restaurant}
+					branchSlug={branchSlug}
+					aboutActive={aboutActive}
+					menuActive={menuActive}
+					accountActive={accountActive}
+				>
+					{children}
+				</MarketShell>
+			) : (
+				<ShowcaseShell
+					restaurant={restaurant}
+					branchSlug={branchSlug}
+					aboutActive={aboutActive}
+					menuActive={menuActive}
+					accountActive={accountActive}
+				>
+					{children}
+				</ShowcaseShell>
+			)}
+		</div>
 	);
 }
 
@@ -73,6 +85,8 @@ function ShowcaseShell({
 					<motion.img
 						style={{ scale: heroScale, y: heroY }}
 						src={restaurant.coverUrl}
+						srcSet={responsiveImageSrcSet(restaurant.coverUrl)}
+						sizes="100vw"
 						alt=""
 						className="absolute inset-0 size-full object-cover"
 					/>
@@ -132,8 +146,9 @@ function MarketShell({
 			<aside className="relative hidden min-h-screen overflow-hidden bg-brand text-white lg:sticky lg:top-0 lg:flex lg:h-screen lg:flex-col">
 				{restaurant.coverUrl && (
 					<>
-						<img
+						<ResponsiveImage
 							src={restaurant.coverUrl}
+							sizes="20rem"
 							alt=""
 							className="absolute inset-x-0 top-0 h-64 w-full object-cover opacity-30"
 						/>
@@ -179,8 +194,9 @@ function MarketShell({
 			<div className="min-w-0">
 				<div className="relative overflow-hidden bg-brand px-4 pb-5 pt-4 text-white lg:hidden">
 					{restaurant.coverUrl && (
-						<img
+						<ResponsiveImage
 							src={restaurant.coverUrl}
+							sizes="100vw"
 							alt=""
 							className="absolute inset-0 size-full object-cover opacity-25"
 						/>
@@ -252,8 +268,9 @@ function RestaurantLogo({
 		<div
 			className={`grid ${sizeClass} shrink-0 place-items-center overflow-hidden rounded-ui border border-white/30 bg-white p-2 shadow-xl`}
 		>
-			<img
+			<ResponsiveImage
 				src={restaurant.logoUrl}
+				sizes={size === 'large' ? '112px' : '80px'}
 				alt={`${restaurant.name} — ${m.restaurant_logo()}`}
 				className="size-full object-contain"
 			/>

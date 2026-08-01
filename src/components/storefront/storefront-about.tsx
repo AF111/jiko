@@ -12,7 +12,11 @@ import {
 	UtensilsCrossed,
 } from 'lucide-react';
 import type { getPublicRestaurant } from '#/data/restaurants.functions';
-import { openingHourDays, openingStateAt } from '#/lib/opening-hours';
+import {
+	openingHourDays,
+	openingHoursLabel,
+	openingStateAt,
+} from '#/lib/opening-hours';
 import { m } from '#/paraglide/messages';
 import { getLocale } from '#/paraglide/runtime';
 
@@ -203,6 +207,7 @@ function Locations({
 	className: string;
 	market?: boolean;
 }) {
+	const showBranchNames = restaurant.branches.length > 1;
 	return (
 		<motion.section
 			initial={{ opacity: 0, y: 14 }}
@@ -212,7 +217,9 @@ function Locations({
 		>
 			<div className="mb-4 flex items-center gap-2">
 				<Building2 size={18} className="text-brand" />
-				<h2 className="font-display text-xl font-bold">{m.locations()}</h2>
+				<h2 className="font-display text-xl font-bold">
+					{showBranchNames ? m.locations() : m.opening_hours()}
+				</h2>
 			</div>
 			<div className={className}>
 				{restaurant.branches.map((branch) => (
@@ -221,6 +228,7 @@ function Locations({
 						branch={branch}
 						restaurantSlug={restaurant.slug}
 						market={market}
+						showBranchName={showBranchNames}
 					/>
 				))}
 			</div>
@@ -232,10 +240,12 @@ function BranchCard({
 	branch,
 	restaurantSlug,
 	market,
+	showBranchName,
 }: {
 	branch: PublicBranch;
 	restaurantSlug: string;
 	market: boolean;
+	showBranchName: boolean;
 }) {
 	const openState = openingStateAt(branch.openingHours, branch.timeZone);
 	return (
@@ -246,11 +256,15 @@ function BranchCard({
 		>
 			<div className="flex items-start justify-between gap-4 border-b border-ui-border p-5">
 				<div className="min-w-0">
-					<h3
-						className={market ? 'font-display text-xl font-bold' : 'font-bold'}
-					>
-						{branch.name}
-					</h3>
+					{showBranchName && (
+						<h3
+							className={
+								market ? 'font-display text-xl font-bold' : 'font-bold'
+							}
+						>
+							{branch.name}
+						</h3>
+					)}
 					<p className="mt-1.5 flex items-start gap-2 text-sm leading-5 text-muted">
 						<MapPin size={15} className="mt-0.5 shrink-0 text-brand" />
 						<span>{branch.address || m.address()}</span>
@@ -290,7 +304,11 @@ function BranchCard({
 						<span className="tabular-nums text-muted">
 							{branch.openingHours[day].closed
 								? m.closed()
-								: `${branch.openingHours[day].open}–${branch.openingHours[day].close}`}
+								: openingHoursLabel(
+										branch.openingHours[day],
+										branch.timeFormat,
+										getLocale(),
+									)}
 						</span>
 					</div>
 				))}

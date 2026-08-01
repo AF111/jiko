@@ -1,4 +1,4 @@
-import { ORPCError, os } from '@orpc/server';
+import { ORPCError } from '@orpc/server';
 import { asc, eq } from 'drizzle-orm';
 import { ulid } from 'ulidx';
 import { z } from 'zod';
@@ -11,9 +11,7 @@ import {
 	restaurantHelpChannelTypes,
 } from '#/lib/help-channels';
 import { requirePermission } from '#/orpc/workspace';
-
-type ORPCContext = { headers: Headers };
-const procedure = os.$context<ORPCContext>();
+import { procedure } from '../server';
 
 function assertBusinessWideSettingsAccess(
 	membership: { allBranches: boolean } | null | undefined,

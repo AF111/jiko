@@ -1,13 +1,13 @@
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { createFileRoute, getRouteApi, redirect } from '@tanstack/react-router';
 import { History, Search } from 'lucide-react';
 import { z } from 'zod';
 import {
 	Card,
 	CardHeader,
+	Button,
 	DataTable,
 	EmptyState,
-	InfiniteListFooter,
 	ListToolbar,
 	PageHeader,
 	PageLoading,
@@ -21,6 +21,7 @@ export const Route = createFileRoute('/dashboard/audit-log')({
 	validateSearch: z.object({
 		q: z.string().optional().catch(''),
 		branch: z.string().optional().catch('all'),
+		page: z.number().int().positive().optional().catch(1),
 	}),
 	beforeLoad: ({ context }) => {
 		const role = context.dashboard.role;
@@ -35,21 +36,22 @@ function AuditLogPage() {
 	const search = Route.useSearch();
 	const navigate = Route.useNavigate();
 	const debounced = useDebouncedValue(search.q ?? '');
+	const page = search.page ?? 1;
 	const branch =
-		search.branch === 'all' ||
-		dashboard.branches.some((item) => item.id === search.branch)
-			? (search.branch ?? 'all')
-			: 'all';
-	const query = useInfiniteQuery(
-		orpc.activity.listAuditLogs.infiniteOptions({
-			input: (cursor: string | null) => ({
-				cursor: cursor ?? undefined,
+		dashboard.branches.length <= 1
+			? 'all'
+			: search.branch === 'all' ||
+					dashboard.branches.some((item) => item.id === search.branch)
+				? (search.branch ?? 'all')
+				: 'all';
+	const query = useQuery(
+		orpc.activity.listAuditLogs.queryOptions({
+			input: {
+				page,
 				limit: 25,
 				search: debounced,
 				branchId: branch === 'all' ? undefined : branch,
-			}),
-			initialPageParam: null,
-			getNextPageParam: (page) => page.nextCursor ?? undefined,
+			},
 			placeholderData: (previous) => previous,
 		}),
 	);
@@ -63,8 +65,8 @@ function AuditLogPage() {
 				description={query.error.message}
 			/>
 		);
-	const rows = query.data.pages.flatMap((page) => page.items);
-	const total = query.data.pages[0]?.total ?? 0;
+	const rows = query.data.items;
+	const total = query.data.total;
 
 	return (
 		<>
@@ -79,39 +81,44 @@ function AuditLogPage() {
 					description={m.audit_events_count({ count: total })}
 				/>
 				<ListToolbar
-					pending={query.isFetching && !query.isFetchingNextPage}
+					pending={query.isFetching}
 					search={search.q ?? ''}
 					onSearchChange={(q) =>
 						void navigate({
-							search: (previous) => ({ ...previous, q }),
+							search: (previous) => ({ ...previous, q, page: 1 }),
 							replace: true,
 						})
 					}
 					placeholder={m.search_audit_log()}
-					filters={[
-						{
-							label: m.branch(),
-							value: branch,
-							onChange: (value) =>
-								void navigate({
-									search: (previous) => ({
-										...previous,
-										branch: value,
-									}),
-									replace: true,
-								}),
-							options: [
-								{ value: 'all', label: m.all_branches() },
-								...dashboard.branches.map((item) => ({
-									value: item.id,
-									label: item.name,
-								})),
-							],
-						},
-					]}
+					filters={
+						dashboard.branches.length > 1
+							? [
+									{
+										label: m.branch(),
+										value: branch,
+										onChange: (value) =>
+											void navigate({
+												search: (previous) => ({
+													...previous,
+													branch: value,
+													page: 1,
+												}),
+												replace: true,
+											}),
+										options: [
+											{ value: 'all', label: m.all_branches() },
+											...dashboard.branches.map((item) => ({
+												value: item.id,
+												label: item.name,
+											})),
+										],
+									},
+								]
+							: []
+					}
 					onReset={() =>
 						void navigate({
-							search: { q: '', branch: 'all' },
+							search: { q: '', branch: 'all', page: 1 },
 							replace: true,
 						})
 					}
@@ -194,13 +201,41 @@ function AuditLogPage() {
 						},
 					]}
 				/>
-				<InfiniteListFooter
-					hasNextPage={query.hasNextPage}
-					isFetchingNextPage={query.isFetchingNextPage}
-					fetchNextPage={query.fetchNextPage}
-					shown={rows.length}
-					total={total}
-				/>
+				<div className="flex flex-wrap items-center justify-between gap-3 border-t border-ui-border px-4 py-4">
+					<p className="text-xs font-semibold text-muted">
+						Page {query.data.page} of {query.data.pageCount} · {total} events
+					</p>
+					<div className="flex gap-2">
+						<Button
+							type="button"
+							disabled={page <= 1 || query.isFetching}
+							onClick={() =>
+								void navigate({
+									search: (previous) => ({
+										...previous,
+										page: Math.max(1, page - 1),
+									}),
+								})
+							}
+						>
+							Previous
+						</Button>
+						<Button
+							type="button"
+							disabled={page >= query.data.pageCount || query.isFetching}
+							onClick={() =>
+								void navigate({
+									search: (previous) => ({
+										...previous,
+										page: Math.min(query.data.pageCount, page + 1),
+									}),
+								})
+							}
+						>
+							Next
+						</Button>
+					</div>
+				</div>
 			</Card>
 		</>
 	);

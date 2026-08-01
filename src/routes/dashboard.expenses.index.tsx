@@ -81,14 +81,17 @@ function currency(value: number) {
 function ExpensesPage() {
 	const routeSearch = Route.useSearch();
 	const navigate = Route.useNavigate();
-	const { branches, activeBranch } = getRouteApi('/dashboard').useLoaderData();
+	const { financialBranches, activeBranch } =
+		getRouteApi('/dashboard').useLoaderData();
 	const requestedScope = routeSearch.scope ?? 'active';
 	const scope =
-		requestedScope === 'active' ||
-		requestedScope === 'all' ||
-		branches.some((branch) => branch.id === requestedScope)
-			? requestedScope
-			: 'active';
+		financialBranches.length <= 1
+			? 'active'
+			: requestedScope === 'active' ||
+					requestedScope === 'all' ||
+					financialBranches.some((branch) => branch.id === requestedScope)
+				? requestedScope
+				: 'active';
 	const search = {
 		q: routeSearch.q ?? '',
 		scope,
@@ -135,7 +138,12 @@ function ExpensesPage() {
 			label: `${m.active_branch()}: ${activeBranch?.name ?? m.location()}`,
 		},
 		{ value: 'all', label: m.all_locations() },
-		...branches.map((branch) => ({ value: branch.id, label: branch.name })),
+		...financialBranches.map((branch) => ({
+			value: branch.id,
+			label: branch.disabledAt
+				? `${branch.name} (${m.disabled()})`
+				: branch.name,
+		})),
 	];
 
 	return (
@@ -197,16 +205,20 @@ function ExpensesPage() {
 					}
 					placeholder={m.search()}
 					filters={[
-						{
-							label: m.report_scope(),
-							value: search.scope,
-							onChange: (scope) =>
-								void navigate({
-									search: (previous) => ({ ...previous, scope }),
-									replace: true,
-								}),
-							options: scopeOptions,
-						},
+						...(financialBranches.length > 1
+							? [
+									{
+										label: m.report_scope(),
+										value: search.scope,
+										onChange: (scope: string) =>
+											void navigate({
+												search: (previous) => ({ ...previous, scope }),
+												replace: true,
+											}),
+										options: scopeOptions,
+									},
+								]
+							: []),
 						{
 							label: m.expense_category(),
 							value: search.category,

@@ -116,7 +116,7 @@ export function CustomerCheckout({
 	);
 	const checkoutBlockReason = useMemo(() => {
 		if (sessionQuery.isPending) return '';
-		if (!customer) return m.verify_phone_to_continue();
+		if (!customer && type !== 'dine_in') return m.verify_phone_to_continue();
 		if (!cart.length) return m.cart_empty();
 		if (type === 'dine_in' && !hasSelectableTables)
 			return m.dine_in_unavailable();
@@ -252,7 +252,9 @@ export function CustomerCheckout({
 							</p>
 						</div>
 					) : null}
-					<div className="mt-5 grid grid-cols-2 gap-2">
+					<div
+						className={`mt-5 grid gap-2 ${customer ? 'grid-cols-2' : 'grid-cols-1'}`}
+					>
 						<button
 							type="button"
 							onClick={onClose}
@@ -260,14 +262,16 @@ export function CustomerCheckout({
 						>
 							{m.done()}
 						</button>
-						<Link
-							to="/r/$restaurantSlug/account"
-							params={{ restaurantSlug: data.restaurant.slug }}
-							search={{ branch: data.branch.slug }}
-							className="ui-button ui-button--primary w-full"
-						>
-							{m.go_to_account()} <ChevronRight size={15} />
-						</Link>
+						{customer ? (
+							<Link
+								to="/r/$restaurantSlug/account"
+								params={{ restaurantSlug: data.restaurant.slug }}
+								search={{ branch: data.branch.slug }}
+								className="ui-button ui-button--primary w-full"
+							>
+								{m.go_to_account()} <ChevronRight size={15} />
+							</Link>
+						) : null}
 					</div>
 				</div>
 			</div>
@@ -326,31 +330,38 @@ export function CustomerCheckout({
 								{m.try_again()}
 							</button>
 						</section>
-					) : !customer ? (
-						<CustomerPhoneSignIn restaurantSlug={data.restaurant.slug} />
 					) : (
 						<>
-							<section className="flex items-center gap-3 rounded-ui border border-success/25 bg-success-tint p-3">
-								<span className="grid size-9 place-items-center rounded-ui bg-success text-white">
-									<Check size={17} />
-								</span>
-								<div className="min-w-0 flex-1">
-									<p className="truncate text-sm font-bold">
-										{m.signed_in_as({ name: customer.name })}
+							{customer ? (
+								<section className="flex items-center gap-3 rounded-ui border border-success/25 bg-success-tint p-3">
+									<span className="grid size-9 place-items-center rounded-ui bg-success text-white">
+										<Check size={17} />
+									</span>
+									<div className="min-w-0 flex-1">
+										<p className="truncate text-sm font-bold">
+											{m.signed_in_as({ name: customer.name })}
+										</p>
+										<p className="truncate text-xs text-muted">
+											{customer.phone}
+										</p>
+									</div>
+									<Link
+										to="/r/$restaurantSlug/account"
+										params={{ restaurantSlug: data.restaurant.slug }}
+										search={{ branch: data.branch.slug }}
+										className="text-xs font-bold text-brand"
+									>
+										{m.account()}
+									</Link>
+								</section>
+							) : (
+								<section className="rounded-ui border border-brand/25 bg-info-tint p-4">
+									<p className="text-sm font-bold">{m.guest_checkout()}</p>
+									<p className="mt-1 text-xs leading-5 text-muted">
+										{m.guest_checkout_description()}
 									</p>
-									<p className="truncate text-xs text-muted">
-										{customer.phone}
-									</p>
-								</div>
-								<Link
-									to="/r/$restaurantSlug/account"
-									params={{ restaurantSlug: data.restaurant.slug }}
-									search={{ branch: data.branch.slug }}
-									className="text-xs font-bold text-brand"
-								>
-									{m.account()}
-								</Link>
-							</section>
+								</section>
+							)}
 
 							<FulfillmentFields
 								data={data}
@@ -371,167 +382,179 @@ export function CustomerCheckout({
 								}}
 							/>
 
-							{!data.ordering.isOpen && data.ordering.nextOpeningAt ? (
-								<label className="flex cursor-pointer gap-3 rounded-ui border border-brand/25 bg-info-tint p-4">
-									<input
-										type="checkbox"
-										checked={prebook}
-										onChange={(event) => {
-											setError('');
-											setPrebook(event.target.checked);
-										}}
-										className="mt-0.5 size-4 accent-brand"
-									/>
-									<CalendarClock size={19} className="shrink-0 text-brand" />
-									<span>
-										<span className="block text-sm font-bold">
-											{m.prebook_order()}
-										</span>
-										<span className="mt-1 block text-xs leading-5 text-muted">
-											{m.prebook_order_description({
-												time: new Intl.DateTimeFormat(undefined, {
-													weekday: 'long',
-													month: 'short',
-													day: 'numeric',
-													hour: 'numeric',
-													minute: '2-digit',
-												}).format(new Date(data.ordering.nextOpeningAt)),
-											})}
-										</span>
-									</span>
-								</label>
-							) : null}
-							{!data.ordering.isOpen && !data.ordering.nextOpeningAt ? (
-								<output className="rounded-ui border border-accent/30 bg-accent-tint p-4">
-									<p className="text-sm font-bold">
-										{m.online_ordering_unavailable()}
-									</p>
-									<p className="mt-1 text-xs leading-5 text-muted">
-										{m.online_ordering_unavailable_description()}
-									</p>
-								</output>
-							) : null}
-
-							<section>
-								<h3 className="text-sm font-black">{m.payment_method()}</h3>
-								{methods.length ? (
-									<div className="mt-2 grid gap-2 sm:grid-cols-2">
-										{methods.map((method) => (
-											<button
-												key={`${method.provider}:${method.accountId ?? 'none'}`}
-												type="button"
-												aria-pressed={
-													paymentProvider === method.provider &&
-													paymentAccountId === method.accountId
-												}
-												onClick={() => {
+							{!customer && type !== 'dine_in' ? (
+								<CustomerPhoneSignIn restaurantSlug={data.restaurant.slug} />
+							) : (
+								<>
+									{!data.ordering.isOpen && data.ordering.nextOpeningAt ? (
+										<label className="flex cursor-pointer gap-3 rounded-ui border border-brand/25 bg-info-tint p-4">
+											<input
+												type="checkbox"
+												checked={prebook}
+												onChange={(event) => {
 													setError('');
-													setPaymentProvider(method.provider);
-													setPaymentAccountId(method.accountId);
+													setPrebook(event.target.checked);
 												}}
-												className={`flex min-h-14 items-center gap-3 rounded-ui border px-3 text-left text-sm font-bold transition ${
-													paymentProvider === method.provider &&
-													paymentAccountId === method.accountId
-														? 'border-brand bg-info-tint text-brand'
-														: 'border-ui-border bg-surface'
-												}`}
-											>
-												<WalletCards size={17} />
-												<span className="min-w-0 flex-1">
-													<span className="block truncate">
-														{paymentLabel(method.provider, method.label)}
-													</span>
-													{method.provider === 'customer_credit' ? (
-														<span className="block text-xs font-normal text-muted">
-															{m.account_credit_balance({
-																amount: formatPrice(customer.creditBalance),
-															})}
-														</span>
-													) : method.accountLabel ? (
-														<span className="block truncate text-xs font-normal text-muted">
-															{method.accountLabel}
-														</span>
-													) : null}
+												className="mt-0.5 size-4 accent-brand"
+											/>
+											<CalendarClock
+												size={19}
+												className="shrink-0 text-brand"
+											/>
+											<span>
+												<span className="block text-sm font-bold">
+													{m.prebook_order()}
 												</span>
-												{paymentProvider === method.provider &&
-												paymentAccountId === method.accountId ? (
-													<Check size={15} />
+												<span className="mt-1 block text-xs leading-5 text-muted">
+													{m.prebook_order_description({
+														time: new Intl.DateTimeFormat(undefined, {
+															timeZone: data.branch.timeZone,
+															weekday: 'long',
+															month: 'short',
+															day: 'numeric',
+															hour: 'numeric',
+															minute: '2-digit',
+															hour12: data.branch.timeFormat === '12h',
+														}).format(new Date(data.ordering.nextOpeningAt)),
+													})}
+												</span>
+											</span>
+										</label>
+									) : null}
+									{!data.ordering.isOpen && !data.ordering.nextOpeningAt ? (
+										<output className="rounded-ui border border-accent/30 bg-accent-tint p-4">
+											<p className="text-sm font-bold">
+												{m.online_ordering_unavailable()}
+											</p>
+											<p className="mt-1 text-xs leading-5 text-muted">
+												{m.online_ordering_unavailable_description()}
+											</p>
+										</output>
+									) : null}
+
+									<section>
+										<h3 className="text-sm font-black">{m.payment_method()}</h3>
+										{methods.length ? (
+											<div className="mt-2 grid gap-2 sm:grid-cols-2">
+												{methods.map((method) => (
+													<button
+														key={`${method.provider}:${method.accountId ?? 'none'}`}
+														type="button"
+														aria-pressed={
+															paymentProvider === method.provider &&
+															paymentAccountId === method.accountId
+														}
+														onClick={() => {
+															setError('');
+															setPaymentProvider(method.provider);
+															setPaymentAccountId(method.accountId);
+														}}
+														className={`flex min-h-14 items-center gap-3 rounded-ui border px-3 text-left text-sm font-bold transition ${
+															paymentProvider === method.provider &&
+															paymentAccountId === method.accountId
+																? 'border-brand bg-info-tint text-brand'
+																: 'border-ui-border bg-surface'
+														}`}
+													>
+														<WalletCards size={17} />
+														<span className="min-w-0 flex-1">
+															<span className="block truncate">
+																{paymentLabel(method.provider, method.label)}
+															</span>
+															{method.provider === 'customer_credit' &&
+															customer ? (
+																<span className="block text-xs font-normal text-muted">
+																	{m.account_credit_balance({
+																		amount: formatPrice(customer.creditBalance),
+																	})}
+																</span>
+															) : method.accountLabel ? (
+																<span className="block truncate text-xs font-normal text-muted">
+																	{method.accountLabel}
+																</span>
+															) : null}
+														</span>
+														{paymentProvider === method.provider &&
+														paymentAccountId === method.accountId ? (
+															<Check size={15} />
+														) : null}
+													</button>
+												))}
+											</div>
+										) : (
+											<div className="mt-2 rounded-ui border border-dashed border-ui-border bg-surface-muted p-4">
+												<p className="text-sm font-bold">
+													{m.no_payment_methods_for_order_type()}
+												</p>
+												<p className="mt-1 text-xs leading-5 text-muted">
+													{type === 'delivery'
+														? m.no_delivery_payment_methods_description()
+														: m.no_payment_methods_description()}
+												</p>
+											</div>
+										)}
+									</section>
+
+									<section className="rounded-ui border border-ui-border p-4">
+										<label
+											htmlFor="customer-discount-code"
+											className="block text-sm font-bold"
+										>
+											{m.discount_code()}
+										</label>
+										<div className="mt-2 flex gap-2">
+											<input
+												id="customer-discount-code"
+												value={discountCode}
+												onChange={(event) => {
+													setDiscountCode(event.target.value.toUpperCase());
+													setDiscount(null);
+													setDiscountError('');
+												}}
+												aria-invalid={Boolean(discountError)}
+												className="ui-control min-w-0 flex-1 uppercase"
+											/>
+											<button
+												type="button"
+												disabled={
+													validateDiscount.isPending || !discountCode.trim()
+												}
+												onClick={() => void applyDiscount()}
+												className="ui-button ui-button--secondary"
+											>
+												{validateDiscount.isPending ? (
+													<LoaderCircle size={15} className="animate-spin" />
 												) : null}
+												{m.apply()}
 											</button>
-										))}
-									</div>
-								) : (
-									<div className="mt-2 rounded-ui border border-dashed border-ui-border bg-surface-muted p-4">
-										<p className="text-sm font-bold">
-											{m.no_payment_methods_for_order_type()}
+										</div>
+										<p
+											role={discountError ? 'alert' : undefined}
+											data-error={Boolean(discountError)}
+											className={`ui-field-feedback ${
+												discount && !discountError ? 'text-success' : ''
+											}`}
+										>
+											{discountError ||
+												(discount
+													? `${m.discount_applied()} · -${formatPrice(
+															discount.discountAmount,
+														)}`
+													: '\u00A0')}
 										</p>
-										<p className="mt-1 text-xs leading-5 text-muted">
-											{type === 'delivery'
-												? m.no_delivery_payment_methods_description()
-												: m.no_payment_methods_description()}
-										</p>
-									</div>
-								)}
-							</section>
+									</section>
 
-							<section className="rounded-ui border border-ui-border p-4">
-								<label
-									htmlFor="customer-discount-code"
-									className="block text-sm font-bold"
-								>
-									{m.discount_code()}
-								</label>
-								<div className="mt-2 flex gap-2">
-									<input
-										id="customer-discount-code"
-										value={discountCode}
-										onChange={(event) => {
-											setDiscountCode(event.target.value.toUpperCase());
-											setDiscount(null);
-											setDiscountError('');
-										}}
-										aria-invalid={Boolean(discountError)}
-										className="ui-control min-w-0 flex-1 uppercase"
-									/>
-									<button
-										type="button"
-										disabled={
-											validateDiscount.isPending || !discountCode.trim()
-										}
-										onClick={() => void applyDiscount()}
-										className="ui-button ui-button--secondary"
-									>
-										{validateDiscount.isPending ? (
-											<LoaderCircle size={15} className="animate-spin" />
-										) : null}
-										{m.apply()}
-									</button>
-								</div>
-								<p
-									role={discountError ? 'alert' : undefined}
-									data-error={Boolean(discountError)}
-									className={`ui-field-feedback ${
-										discount && !discountError ? 'text-success' : ''
-									}`}
-								>
-									{discountError ||
-										(discount
-											? `${m.discount_applied()} · -${formatPrice(
-													discount.discountAmount,
-												)}`
-											: '\u00A0')}
-								</p>
-							</section>
-
-							<label className="block text-sm font-bold">
-								{m.order_notes()} ({m.optional()})
-								<textarea
-									value={notes}
-									onChange={(event) => setNotes(event.target.value)}
-									maxLength={300}
-									className="ui-control mt-2 min-h-20 resize-y py-3"
-								/>
-							</label>
+									<label className="block text-sm font-bold">
+										{m.order_notes()} ({m.optional()})
+										<textarea
+											value={notes}
+											onChange={(event) => setNotes(event.target.value)}
+											maxLength={300}
+											className="ui-control mt-2 min-h-20 resize-y py-3"
+										/>
+									</label>
+								</>
+							)}
 						</>
 					)}
 				</div>

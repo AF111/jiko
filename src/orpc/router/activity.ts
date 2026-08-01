@@ -1,4 +1,4 @@
-import { ORPCError, os } from '@orpc/server';
+import { ORPCError } from '@orpc/server';
 import {
 	and,
 	count,
@@ -7,7 +7,6 @@ import {
 	inArray,
 	isNull,
 	like,
-	lt,
 	or,
 	sql,
 } from 'drizzle-orm';
@@ -23,15 +22,9 @@ import {
 } from '#/db/schema';
 import { auditMetadata } from '#/lib/audit-log.server';
 import { notificationData } from '#/lib/notifications.server';
-import {
-	DEFAULT_PAGE_SIZE,
-	MAX_PAGE_SIZE,
-	toCursorPage,
-} from '#/lib/pagination';
+import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from '#/lib/pagination';
 import { requireWorkspace } from '#/orpc/workspace';
-
-type ORPCContext = { headers: Headers };
-const procedure = os.$context<ORPCContext>();
+import { procedure } from '../server';
 
 function notificationWorkspace(headers: Headers) {
 	return requireWorkspace(headers, {
@@ -79,52 +72,52 @@ const pollNotifications = procedure
 			eq(notifications.restaurantId, workspace.business.id),
 			or(eq(notifications.branchId, branch.id), isNull(notifications.branchId)),
 		);
-		const [rows, unreadRows, unreadOrderRows] = await Promise.all([
-			db
-				.select({
-					notification: notifications,
-					readAt: notificationReads.readAt,
-				})
-				.from(notifications)
-				.leftJoin(
-					notificationReads,
-					and(
-						eq(notificationReads.notificationId, notifications.id),
-						eq(notificationReads.userId, workspace.user.id),
-					),
-				)
-				.where(scope)
-				.orderBy(desc(notifications.id))
-				.limit(input.limit),
-			db
-				.select({ value: count() })
-				.from(notifications)
-				.leftJoin(
-					notificationReads,
-					and(
-						eq(notificationReads.notificationId, notifications.id),
-						eq(notificationReads.userId, workspace.user.id),
-					),
-				)
-				.where(and(scope, isNull(notificationReads.id))),
-			db
-				.select({ value: count() })
-				.from(notifications)
-				.leftJoin(
-					notificationReads,
-					and(
-						eq(notificationReads.notificationId, notifications.id),
-						eq(notificationReads.userId, workspace.user.id),
-					),
-				)
-				.where(
-					and(
-						scope,
-						eq(notifications.type, 'order.created'),
-						isNull(notificationReads.id),
-					),
+		// Keep D1 reads sequential. Bursting statements from one Worker request
+		// can intermittently exhaust the query pipeline and surface a generic 500.
+		const rows = await db
+			.select({
+				notification: notifications,
+				readAt: notificationReads.readAt,
+			})
+			.from(notifications)
+			.leftJoin(
+				notificationReads,
+				and(
+					eq(notificationReads.notificationId, notifications.id),
+					eq(notificationReads.userId, workspace.user.id),
 				),
-		]);
+			)
+			.where(scope)
+			.orderBy(desc(notifications.id))
+			.limit(input.limit);
+		const unreadRows = await db
+			.select({ value: count() })
+			.from(notifications)
+			.leftJoin(
+				notificationReads,
+				and(
+					eq(notificationReads.notificationId, notifications.id),
+					eq(notificationReads.userId, workspace.user.id),
+				),
+			)
+			.where(and(scope, isNull(notificationReads.id)));
+		const unreadOrderRows = await db
+			.select({ value: count() })
+			.from(notifications)
+			.leftJoin(
+				notificationReads,
+				and(
+					eq(notificationReads.notificationId, notifications.id),
+					eq(notificationReads.userId, workspace.user.id),
+				),
+			)
+			.where(
+				and(
+					scope,
+					eq(notifications.type, 'order.created'),
+					isNull(notificationReads.id),
+				),
+			);
 		return {
 			branchId: branch.id,
 			unreadCount: unreadRows[0]?.value ?? 0,
@@ -185,7 +178,7 @@ const markNotificationsRead = procedure
 	});
 
 const auditInput = z.object({
-	cursor: z.string().min(1).optional(),
+	page: z.number().int().min(1).default(1),
 	limit: z.number().int().min(1).max(MAX_PAGE_SIZE).default(DEFAULT_PAGE_SIZE),
 	search: z.string().trim().max(100).default(''),
 	branchId: z.string().min(1).optional(),
@@ -207,19 +200,32 @@ const listAuditLogs = procedure
 			throw new ORPCError('NOT_FOUND', { message: 'Branch not found' });
 		const branchScope = input.branchId
 			? or(eq(auditLogs.branchId, input.branchId), isNull(auditLogs.branchId))
-			: or(inArray(auditLogs.branchId, branchIds), isNull(auditLogs.branchId));
+			: branchIds.length
+				? or(inArray(auditLogs.branchId, branchIds), isNull(auditLogs.branchId))
+				: isNull(auditLogs.branchId);
 		const query = input.search.toLowerCase();
+		const matchingActors = query
+			? await db
+					.select({ id: users.id })
+					.from(users)
+					.where(like(sql`lower(${users.name})`, `%${query}%`))
+					.limit(100)
+			: [];
 		const searchScope = query
 			? or(
 					like(sql`lower(${auditLogs.action})`, `%${query}%`),
 					like(sql`lower(${auditLogs.entityType})`, `%${query}%`),
-					like(sql`lower(coalesce(${users.name}, ''))`, `%${query}%`),
+					matchingActors.length
+						? inArray(
+								auditLogs.actorUserId,
+								matchingActors.map((actor) => actor.id),
+							)
+						: undefined,
 				)
 			: undefined;
 		const scope = and(
 			eq(auditLogs.restaurantId, workspace.business.id),
 			branchScope,
-			input.cursor ? lt(auditLogs.id, input.cursor) : undefined,
 			searchScope,
 		);
 		const countScope = and(
@@ -227,35 +233,67 @@ const listAuditLogs = procedure
 			branchScope,
 			searchScope,
 		);
-		const [rows, totalRows] = await Promise.all([
-			db
-				.select({
-					log: auditLogs,
-					actorName: users.name,
-					branchName: restaurants.name,
-				})
-				.from(auditLogs)
-				.leftJoin(users, eq(users.id, auditLogs.actorUserId))
-				.leftJoin(restaurants, eq(restaurants.id, auditLogs.branchId))
-				.where(scope)
-				.orderBy(desc(auditLogs.id))
-				.limit(input.limit + 1),
-			db
-				.select({ value: count() })
-				.from(auditLogs)
-				.leftJoin(users, eq(users.id, auditLogs.actorUserId))
-				.where(countScope),
-		]);
-		return toCursorPage(
-			rows.map(({ log, ...joined }) => ({
-				...log,
-				...joined,
-				metadata: auditMetadata(log.metadata),
-			})),
-			input.limit,
-			totalRows[0]?.value ?? 0,
-			(row) => row.id,
+		const rows = await db
+			.select()
+			.from(auditLogs)
+			.where(scope)
+			.orderBy(desc(auditLogs.id))
+			.limit(input.limit)
+			.offset((input.page - 1) * input.limit);
+		const totalRows = await db
+			.select({ value: count() })
+			.from(auditLogs)
+			.where(countScope);
+
+		const actorIds = [
+			...new Set(
+				rows
+					.map((row) => row.actorUserId)
+					.filter((id): id is string => id !== null),
+			),
+		];
+		const actors = actorIds.length
+			? await db
+					.select({ id: users.id, name: users.name })
+					.from(users)
+					.where(inArray(users.id, actorIds))
+			: [];
+		const rowBranchIds = [
+			...new Set(
+				rows
+					.map((row) => row.branchId)
+					.filter((id): id is string => id !== null),
+			),
+		];
+		const branches = rowBranchIds.length
+			? await db
+					.select({ id: restaurants.id, name: restaurants.name })
+					.from(restaurants)
+					.where(inArray(restaurants.id, rowBranchIds))
+			: [];
+		const actorNames = new Map(
+			actors.map((actor) => [actor.id, actor.name.trim() || null]),
 		);
+		const branchNames = new Map(
+			branches.map((branch) => [branch.id, branch.name]),
+		);
+		const total = totalRows[0]?.value ?? 0;
+		return {
+			items: rows.map((row) => ({
+				...row,
+				actorName: row.actorUserId
+					? (actorNames.get(row.actorUserId) ?? null)
+					: null,
+				branchName: row.branchId
+					? (branchNames.get(row.branchId) ?? null)
+					: null,
+				metadata: auditMetadata(row.metadata),
+			})),
+			total,
+			page: input.page,
+			pageSize: input.limit,
+			pageCount: Math.max(1, Math.ceil(total / input.limit)),
+		};
 	});
 
 export const activityRouter = {

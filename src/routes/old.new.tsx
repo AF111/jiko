@@ -26,11 +26,11 @@ import {
 export const Route = createFileRoute('/old/new')({
 	head: () => ({
 		meta: [
-			{ title: 'What\'s New — Jiko' },
+			{ title: "What's New — Jiko" },
 			{
 				name: 'description',
 				content:
-					'Discover Jiko\'s full restaurant operating system: POS terminal, kitchen display, expense tracking, loyalty programs, and multi-branch management — built Somali-first.',
+					"Discover Jiko's full restaurant operating system: POS terminal, kitchen display, expense tracking, loyalty programs, and multi-branch management — built Somali-first.",
 			},
 			{
 				name: 'keywords',
@@ -40,7 +40,7 @@ export const Route = createFileRoute('/old/new')({
 			{ name: 'robots', content: 'index, follow' },
 			{ property: 'og:type', content: 'website' },
 			{ property: 'og:site_name', content: 'Jiko' },
-			{ property: 'og:title', content: 'What\'s New — Jiko' },
+			{ property: 'og:title', content: "What's New — Jiko" },
 			{
 				property: 'og:description',
 				content:
@@ -118,7 +118,8 @@ const capabilities = [
 	{
 		icon: CreditCard,
 		label: 'Mobile & Cash Payments',
-		detail: 'Accept local mobile money, card, and cash — with custom payment instructions.',
+		detail:
+			'Accept local mobile money, card, and cash — with custom payment instructions.',
 	},
 	{
 		icon: Receipt,
@@ -133,7 +134,8 @@ const capabilities = [
 	{
 		icon: TrendingUp,
 		label: 'Reports & Analytics',
-		detail: 'Sales, tax, payment method, and register reports — exportable and date-ranged.',
+		detail:
+			'Sales, tax, payment method, and register reports — exportable and date-ranged.',
 	},
 	{
 		icon: Users,
@@ -161,7 +163,9 @@ function FeatureCard({ feature, index }: { feature: Feature; index: number }) {
 			>
 				<Icon size={21} className={feature.color} />
 			</div>
-			<h3 className="mt-4 text-lg font-black tracking-tight">{feature.title}</h3>
+			<h3 className="mt-4 text-lg font-black tracking-tight">
+				{feature.title}
+			</h3>
 			<p className="mt-2 text-sm leading-6 text-muted">{feature.description}</p>
 			<div className="mt-4 h-0.5 w-8 rounded-full bg-ui-border transition-all duration-300 group-hover:w-12 group-hover:bg-secondary" />
 		</div>
@@ -190,9 +194,7 @@ function CapabilityRow({
 		>
 			<span
 				className={`mt-0.5 grid size-9 shrink-0 place-items-center rounded-ui transition-colors duration-200 ${
-					isActive
-						? 'bg-secondary text-white'
-						: 'bg-surface-muted text-muted'
+					isActive ? 'bg-secondary text-white' : 'bg-surface-muted text-muted'
 				}`}
 			>
 				<Icon size={17} />
@@ -280,10 +282,7 @@ function DashboardPreview() {
 								key={item}
 								className="flex items-center gap-2 text-[11px] text-muted"
 							>
-								<Sparkles
-									size={11}
-									className="shrink-0 text-primary"
-								/>
+								<Sparkles size={11} className="shrink-0 text-primary" />
 								{item}
 							</div>
 						))}
@@ -319,9 +318,9 @@ function WhatsNewPage() {
 						</span>
 					</h1>
 					<p className="mx-auto mt-6 max-w-2xl text-lg leading-8 text-muted sm:text-xl">
-						POS terminals, kitchen displays, expense ledgers, loyalty
-						programs, and multi-branch control — everything your restaurant
-						needs to operate, in one platform built for East Africa.
+						POS terminals, kitchen displays, expense ledgers, loyalty programs,
+						and multi-branch control — everything your restaurant needs to
+						operate, in one platform built for East Africa.
 					</p>
 					<div className="mt-9 flex flex-col items-center justify-center gap-3 sm:flex-row">
 						<Link

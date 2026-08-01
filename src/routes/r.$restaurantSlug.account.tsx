@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { DeleteConfirmDialog } from '#/components/admin/delete-confirm-dialog';
+import { ResponsiveImage } from '#/components/responsive-image';
 import { CustomerPhoneSignIn } from '#/components/storefront/customer-checkout';
 import { orderReference } from '#/lib/business-rules';
 import { errorMessage } from '#/lib/errors';
@@ -166,8 +167,9 @@ function AuthenticatedAccount({
 							<div className="flex items-center gap-3">
 								{data.restaurant.logoUrl ? (
 									<span className="grid size-12 place-items-center rounded-ui bg-white p-1.5">
-										<img
+										<ResponsiveImage
 											src={data.restaurant.logoUrl}
+											imageSlot="logo-small"
 											alt=""
 											className="size-full object-contain"
 										/>
@@ -395,6 +397,7 @@ function AuthenticatedAccount({
 								key={order.id}
 								order={order}
 								money={money}
+								showBranchName={data.restaurant.branchCount > 1}
 								onCancel={
 									order.cancellation.allowed
 										? () => {
@@ -458,6 +461,7 @@ function AuthenticatedAccount({
 function CustomerOrderCard({
 	order,
 	money,
+	showBranchName,
 	onCancel,
 }: {
 	order: {
@@ -496,6 +500,7 @@ function CustomerOrderCard({
 		};
 	};
 	money: (amount: number) => string;
+	showBranchName: boolean;
 	onCancel?: () => void;
 }) {
 	const presentation = orderPresentation(order);
@@ -514,7 +519,9 @@ function CustomerOrderCard({
 							<p className="font-mono text-sm font-black">
 								{order.orderRef ?? order.id.slice(-8)}
 							</p>
-							<p className="mt-1 text-xs text-muted">{order.branchName}</p>
+							{showBranchName && (
+								<p className="mt-1 text-xs text-muted">{order.branchName}</p>
+							)}
 						</div>
 						<span
 							className={`rounded-ui px-2 py-1 text-xs font-bold ${presentation.className}`}

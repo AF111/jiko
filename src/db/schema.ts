@@ -9,7 +9,11 @@ import {
 	uniqueIndex,
 } from 'drizzle-orm/sqlite-core';
 import type { LocalizedText } from '#/lib/localized-text';
-import { defaultOpeningHours, type OpeningHours } from '#/lib/opening-hours';
+import {
+	defaultOpeningHours,
+	type OpeningHours,
+	type TimeFormat,
+} from '#/lib/opening-hours';
 import type {
 	PaymentAccountConfiguration,
 	PaymentAccountSnapshot,
@@ -77,6 +81,10 @@ export const restaurants = sqliteTable(
 			.notNull()
 			.default(false),
 		timeZone: text('time_zone').notNull().default('Africa/Mogadishu'),
+		timeFormat: text('time_format')
+			.$type<TimeFormat>()
+			.notNull()
+			.default('24h'),
 		openingHours: text('opening_hours', { mode: 'json' })
 			.$type<OpeningHours>()
 			.notNull()
@@ -89,10 +97,17 @@ export const restaurants = sqliteTable(
 		isPublished: integer('is_published', { mode: 'boolean' })
 			.notNull()
 			.default(true),
+		disabledAt: integer('disabled_at', { mode: 'timestamp_ms' }),
 		storefrontStyle: text('storefront_style')
 			.$type<StorefrontStyle>()
 			.notNull()
 			.default('showcase'),
+		storefrontBrandColor: text('storefront_brand_color')
+			.notNull()
+			.default('#6B5B95'),
+		storefrontAccentColor: text('storefront_accent_color')
+			.notNull()
+			.default('#FF6E61'),
 		createdAt: integer('created_at', { mode: 'timestamp_ms' })
 			.notNull()
 			.default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
@@ -119,13 +134,26 @@ export const categories = sqliteTable(
 			.notNull()
 			.references(() => restaurants.id, { onDelete: 'cascade' }),
 		name: text('name', { mode: 'json' }).$type<LocalizedText>().notNull(),
+		description: text('description', { mode: 'json' })
+			.$type<LocalizedText>()
+			.notNull()
+			.default(sql`'{"en":""}'`),
 		code: text('code').notNull().default(''),
 		slug: text('slug').notNull(),
 		imageUrl: text('image_url'),
+		imageBlurHash: text('image_blur_hash'),
 		sortOrder: integer('sort_order').notNull().default(0),
+		updatedAt: integer('updated_at', { mode: 'timestamp_ms' })
+			.notNull()
+			.default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+			.$onUpdate(() => new Date()),
 	},
 	(table) => [
 		index('categories_restaurant_idx').on(table.restaurantId),
+		uniqueIndex('categories_restaurant_english_name_unique').on(
+			table.restaurantId,
+			sql`lower(trim(${table.name} ->> '$.en'))`,
+		),
 		uniqueIndex('categories_restaurant_slug_unique').on(
 			table.restaurantId,
 			table.slug,
@@ -156,6 +184,7 @@ export const items = sqliteTable(
 		costPrice: integer('cost_price').notNull().default(0),
 		salePrice: integer('sale_price').notNull(),
 		imageUrl: text('image_url'),
+		imageBlurHash: text('image_blur_hash'),
 		badge: text('badge'),
 		adjustablePrice: integer('adjustable_price', { mode: 'boolean' })
 			.notNull()
@@ -179,10 +208,18 @@ export const items = sqliteTable(
 			.notNull()
 			.default(true),
 		sortOrder: integer('sort_order').notNull().default(0),
+		updatedAt: integer('updated_at', { mode: 'timestamp_ms' })
+			.notNull()
+			.default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+			.$onUpdate(() => new Date()),
 	},
 	(table) => [
 		index('items_restaurant_idx').on(table.restaurantId),
 		index('items_category_idx').on(table.categoryId),
+		uniqueIndex('items_restaurant_english_name_unique').on(
+			table.restaurantId,
+			sql`lower(trim(${table.name} ->> '$.en'))`,
+		),
 		uniqueIndex('items_restaurant_slug_unique').on(
 			table.restaurantId,
 			table.slug,
@@ -224,6 +261,9 @@ export const itemBranches = sqliteTable(
 			.notNull()
 			.default(false),
 		stock: integer('stock').notNull().default(0),
+		isAvailable: integer('is_available', { mode: 'boolean' })
+			.notNull()
+			.default(true),
 	},
 	(table) => [
 		uniqueIndex('item_branches_item_restaurant_unique').on(
@@ -374,10 +414,14 @@ export const customers = sqliteTable(
 		accountId: text('account_id').references(() => customerAccounts.id, {
 			onDelete: 'set null',
 		}),
+		createdByUserId: text('created_by_user_id').references(() => users.id, {
+			onDelete: 'set null',
+		}),
 		name: text('name').notNull(),
 		email: text('email').notNull().default(''),
 		phone: text('phone').notNull().default(''),
 		phoneKey: text('phone_key'),
+		emailKey: text('email_key'),
 		notes: text('notes').notNull().default(''),
 		orderCount: integer('order_count').notNull().default(0),
 		totalSpentInCents: integer('total_spent_in_cents').notNull().default(0),
@@ -386,12 +430,20 @@ export const customers = sqliteTable(
 		lifetimeLoyaltyPoints: integer('lifetime_loyalty_points')
 			.notNull()
 			.default(0),
+		status: text('status', { enum: ['active', 'banned'] })
+			.notNull()
+			.default('active'),
+		bannedAt: integer('banned_at', { mode: 'timestamp_ms' }),
+		bannedByUserId: text('banned_by_user_id').references(() => users.id, {
+			onDelete: 'set null',
+		}),
 		createdAt: integer('created_at', { mode: 'timestamp_ms' })
 			.notNull()
 			.default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
 	},
 	(table) => [
 		index('customers_restaurant_idx').on(table.restaurantId),
+		index('customers_created_by_user_idx').on(table.createdByUserId),
 		check(
 			'customers_credit_balance_non_negative',
 			sql`${table.creditBalance} >= 0`,
@@ -403,6 +455,9 @@ export const customers = sqliteTable(
 		uniqueIndex('customers_restaurant_phone_key_unique')
 			.on(table.restaurantId, table.phoneKey)
 			.where(sql`${table.phoneKey} is not null`),
+		uniqueIndex('customers_restaurant_email_key_unique')
+			.on(table.restaurantId, table.emailKey)
+			.where(sql`${table.emailKey} is not null`),
 		uniqueIndex('customers_restaurant_account_unique')
 			.on(table.restaurantId, table.accountId)
 			.where(sql`${table.accountId} is not null`),
@@ -996,7 +1051,11 @@ export const displayTokens = sqliteTable(
 		tokenHash: text('token_hash').notNull(),
 		tokenPrefix: text('token_prefix').notNull(),
 		tokenCiphertext: text('token_ciphertext'),
-		revokedAt: integer('revoked_at', { mode: 'timestamp_ms' }),
+		passwordHash: text('password_hash'),
+		passwordCiphertext: text('password_ciphertext'),
+		passwordUpdatedAt: integer('password_updated_at', {
+			mode: 'timestamp_ms',
+		}),
 		createdAt: integer('created_at', { mode: 'timestamp_ms' })
 			.notNull()
 			.default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
@@ -1004,6 +1063,46 @@ export const displayTokens = sqliteTable(
 	(table) => [
 		uniqueIndex('display_tokens_hash_unique').on(table.tokenHash),
 		index('display_tokens_branch_idx').on(table.restaurantId),
+	],
+);
+
+export const displaySessions = sqliteTable(
+	'display_sessions',
+	{
+		id: primaryKey(),
+		displayTokenId: text('display_token_id')
+			.notNull()
+			.references(() => displayTokens.id, { onDelete: 'cascade' }),
+		tokenHash: text('token_hash').notNull(),
+		createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+		lastSeenAt: integer('last_seen_at', { mode: 'timestamp_ms' }).notNull(),
+		idleExpiresAt: integer('idle_expires_at', {
+			mode: 'timestamp_ms',
+		}).notNull(),
+	},
+	(table) => [
+		uniqueIndex('display_sessions_hash_unique').on(table.tokenHash),
+		index('display_sessions_display_token_idx').on(table.displayTokenId),
+		index('display_sessions_expiry_idx').on(table.idleExpiresAt),
+	],
+);
+
+export const displayLoginAttempts = sqliteTable(
+	'display_login_attempts',
+	{
+		id: primaryKey(),
+		displayTokenId: text('display_token_id')
+			.notNull()
+			.references(() => displayTokens.id, { onDelete: 'cascade' }),
+		ipHash: text('ip_hash').notNull(),
+		attemptedAt: integer('attempted_at', { mode: 'timestamp_ms' }).notNull(),
+	},
+	(table) => [
+		index('display_login_attempts_token_ip_time_idx').on(
+			table.displayTokenId,
+			table.ipHash,
+			table.attemptedAt,
+		),
 	],
 );
 
@@ -1105,9 +1204,9 @@ export const customerOrderRequests = sqliteTable(
 	'customer_order_requests',
 	{
 		id: primaryKey(),
-		accountId: text('account_id')
-			.notNull()
-			.references(() => customerAccounts.id, { onDelete: 'cascade' }),
+		accountId: text('account_id').references(() => customerAccounts.id, {
+			onDelete: 'cascade',
+		}),
 		restaurantId: text('restaurant_id')
 			.notNull()
 			.references(() => restaurants.id, { onDelete: 'cascade' }),
@@ -1136,6 +1235,9 @@ export const customerOrderRequests = sqliteTable(
 			table.restaurantId,
 			table.idempotencyKey,
 		),
+		uniqueIndex('customer_order_requests_guest_restaurant_key_unique')
+			.on(table.restaurantId, table.idempotencyKey)
+			.where(sql`${table.accountId} is null`),
 		index('customer_order_requests_order_idx').on(table.orderId),
 	],
 );

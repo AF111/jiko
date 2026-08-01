@@ -1,5 +1,5 @@
-import { useInfiniteQuery } from '@tanstack/react-query';
-import { createFileRoute, getRouteApi, Link } from '@tanstack/react-router';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { createFileRoute, Link } from '@tanstack/react-router';
 import {
 	Boxes,
 	Check,
@@ -23,6 +23,7 @@ import {
 	PageHeader,
 	PageLoading,
 	StatusBadge,
+	Switch,
 	buttonClassName,
 	useDebouncedValue,
 } from '#/components/admin/admin-ui';
@@ -34,6 +35,8 @@ import {
 import { DeleteConfirmDialog } from '#/components/admin/delete-confirm-dialog';
 import { ImageUpload } from '#/components/admin/image-upload';
 import { LocalizedTextField } from '#/components/admin/localized-text-field';
+import { BlurHashPlaceholder } from '#/components/blurhash-placeholder';
+import { ResponsiveImage } from '#/components/responsive-image';
 import type { VariantDisplayType } from '#/lib/business-rules';
 import { destructiveFeedback, successFeedback } from '#/lib/feedback';
 import type { LocalizedText } from '#/lib/localized-text';
@@ -48,17 +51,28 @@ export const Route = createFileRoute('/dashboard/items/')({
 			.optional()
 			.catch('all'),
 		inventory: z.enum(['all', 'tracked', 'untracked']).optional().catch('all'),
+		category: z.string().optional().catch('all'),
 	}),
 	component: ItemsPage,
 });
 
 function ItemsPage() {
-	const dashboard = getRouteApi('/dashboard').useLoaderData();
+	const [sort, setSort] = useState<'updated_desc' | 'name_asc'>('updated_desc');
+	const [sortReady, setSortReady] = useState(false);
+	useEffect(() => {
+		const stored = window.localStorage.getItem('jiko:catalog:items:sort');
+		if (stored === 'updated_desc' || stored === 'name_asc') setSort(stored);
+		setSortReady(true);
+	}, []);
+	useEffect(() => {
+		if (sortReady) window.localStorage.setItem('jiko:catalog:items:sort', sort);
+	}, [sort, sortReady]);
 	const routeSearch = Route.useSearch();
 	const search = {
 		q: routeSearch.q ?? '',
 		status: routeSearch.status ?? 'all',
 		inventory: routeSearch.inventory ?? 'all',
+		category: routeSearch.category ?? 'all',
 	};
 	const navigate = Route.useNavigate();
 	const debouncedSearch = useDebouncedValue(search.q);
@@ -68,24 +82,30 @@ function ItemsPage() {
 				cursor: cursor ?? undefined,
 				limit: 20,
 				search: debouncedSearch,
-				branchId: dashboard.activeBranch?.id,
 				status: search.status,
 				inventory: search.inventory,
+				categoryId: search.category === 'all' ? undefined : search.category,
+				sort,
 			}),
 			initialPageParam: null,
 			getNextPageParam: (page) => page.nextCursor ?? undefined,
 			placeholderData: (previous) => previous,
 		}),
 	);
-	if (query.isPending) return <PageLoading />;
-	if (query.isError)
+	const categoriesQuery = useQuery(
+		orpc.admin.listItemCategoryFilters.queryOptions(),
+	);
+	if (query.isPending || categoriesQuery.isPending) return <PageLoading />;
+	const loadError = query.error ?? categoriesQuery.error;
+	if (loadError)
 		return (
 			<EmptyState
 				icon={<Boxes />}
 				title={m.unable_load_items()}
-				description={query.error.message}
+				description={loadError.message}
 			/>
 		);
+	if (!query.data || !categoriesQuery.data) return <PageLoading />;
 	return (
 		<>
 			<PageHeader
@@ -118,6 +138,16 @@ function ItemsPage() {
 					}
 					placeholder={m.search_items()}
 					filters={[
+						{
+							label: m.sort_by(),
+							value: sort,
+							onChange: (value) =>
+								setSort(value as 'updated_desc' | 'name_asc'),
+							options: [
+								{ value: 'updated_desc', label: m.latest_edited() },
+								{ value: 'name_asc', label: m.name_a_z() },
+							],
+						},
 						{
 							label: m.all_statuses(),
 							value: search.status,
@@ -154,13 +184,49 @@ function ItemsPage() {
 							],
 						},
 					]}
-					onReset={() =>
+					onReset={() => {
+						setSort('updated_desc');
 						void navigate({
-							search: { q: '', status: 'all', inventory: 'all' },
+							search: {
+								q: '',
+								status: 'all',
+								inventory: 'all',
+								category: 'all',
+							},
 							replace: true,
-						})
-					}
+						});
+					}}
 				/>
+				<div className="flex flex-wrap gap-2 border-b border-ui-border px-4 py-3">
+					{[{ id: 'all', name: { en: 'All' } }, ...categoriesQuery.data].map(
+						(category) => {
+							const selected = search.category === category.id;
+							return (
+								<button
+									key={category.id}
+									type="button"
+									aria-pressed={selected}
+									onClick={() =>
+										void navigate({
+											search: (previous) => ({
+												...previous,
+												category: category.id,
+											}),
+											replace: true,
+										})
+									}
+									className={`rounded-full border px-3 py-1.5 text-xs font-bold transition ${
+										selected
+											? 'border-brand bg-brand text-white'
+											: 'border-ui-border bg-surface text-muted hover:border-ui-border-strong hover:text-foreground'
+									}`}
+								>
+									{category.name.en}
+								</button>
+							);
+						},
+					)}
+				</div>
 				{query.data.pages.flatMap((page) => page.items).length ? (
 					<div className="divide-y divide-neutral-100">
 						{query.data.pages
@@ -171,11 +237,19 @@ function ItemsPage() {
 									className="flex items-center gap-4 px-4 py-4"
 								>
 									{item.imageUrl ? (
-										<img
-											src={item.imageUrl}
-											alt=""
-											className="size-12 rounded-xl object-cover"
-										/>
+										<span className="relative block size-12 shrink-0 overflow-hidden rounded-xl bg-neutral-50">
+											<BlurHashPlaceholder
+												hash={item.imageBlurHash}
+												className="absolute inset-0 size-full scale-110 object-cover blur-sm"
+											/>
+											<ResponsiveImage
+												src={item.imageUrl}
+												imageSlot="item-thumbnail"
+												alt=""
+												loading="lazy"
+												className="relative size-full object-contain p-0.5"
+											/>
+										</span>
 									) : (
 										<span className="grid size-12 place-items-center rounded-xl bg-neutral-100 text-neutral-400">
 											<Boxes size={18} />
@@ -219,19 +293,26 @@ function ItemsPage() {
 						icon={
 							search.q ||
 							search.status !== 'all' ||
-							search.inventory !== 'all' ? (
+							search.inventory !== 'all' ||
+							search.category !== 'all' ? (
 								<Search />
 							) : (
 								<Boxes />
 							)
 						}
 						title={
-							search.q || search.status !== 'all' || search.inventory !== 'all'
+							search.q ||
+							search.status !== 'all' ||
+							search.inventory !== 'all' ||
+							search.category !== 'all'
 								? m.no_filtered_results()
 								: 'No items yet'
 						}
 						description={
-							search.q || search.status !== 'all' || search.inventory !== 'all'
+							search.q ||
+							search.status !== 'all' ||
+							search.inventory !== 'all' ||
+							search.category !== 'all'
 								? m.adjust_filters_hint()
 								: 'Create your first item.'
 						}
@@ -259,6 +340,7 @@ export type ItemInput = {
 	costPrice: number;
 	salePrice: number;
 	imageUrl: string;
+	imageBlurHash: string;
 	stock: number;
 	trackInventory: boolean;
 	onlineOrderingEnabled: boolean;
@@ -266,6 +348,7 @@ export type ItemInput = {
 	isVisible: boolean;
 	isOutOfStock: boolean;
 	branchIds: string[];
+	availableBranchIds: string[];
 };
 
 export function ItemForm({
@@ -329,6 +412,7 @@ export function ItemForm({
 		costPrice: (item?.costPrice ?? 0) / 100,
 		salePrice: (item?.salePrice ?? 0) / 100,
 		imageUrl: item?.imageUrl ?? '',
+		imageBlurHash: item?.imageBlurHash ?? '',
 		stock: item?.stock ?? 0,
 		trackInventory: item?.trackInventory ?? false,
 		onlineOrderingEnabled: item?.onlineOrderingEnabled ?? false,
@@ -338,6 +422,11 @@ export function ItemForm({
 		branchIds: item
 			? data.assignments
 					.filter((row) => row.itemId === item.id)
+					.map((row) => row.restaurantId)
+			: [data.activeBranch.id],
+		availableBranchIds: item
+			? data.assignments
+					.filter((row) => row.itemId === item.id && row.isAvailable)
 					.map((row) => row.restaurantId)
 			: [data.activeBranch.id],
 	}));
@@ -447,7 +536,10 @@ export function ItemForm({
 							children={(field) => (
 								<ImageUpload
 									value={field.state.value}
-									onChange={field.handleChange}
+									onChange={(url, blurHash) => {
+										field.handleChange(url);
+										form.setFieldValue('imageBlurHash', blurHash ?? '');
+									}}
 									scope="items"
 									label={m.item_image()}
 								/>
@@ -530,62 +622,135 @@ export function ItemForm({
 								) : null
 							}
 						</form.Subscribe>
-						{data.branches.length > 1 && (
-							<div>
-								<p className="mb-2 text-sm font-semibold">{m.branches()}</p>
-								<form.AppField
-									name="branchIds"
-									validators={{
-										onChange: ({ value }) =>
-											value.length
-												? undefined
-												: m.select_at_least_one_location(),
-									}}
-									children={(field) => (
-										<div>
-											<div className="grid gap-2">
-												{data.branches.map((branch) => (
-													<label
-														key={branch.id}
-														className="flex items-center gap-2 rounded-ui border border-ui-border p-3 text-sm font-semibold"
-													>
-														<input
-															type="checkbox"
-															checked={field.state.value.includes(branch.id)}
-															onChange={(event) =>
-																field.handleChange(
-																	event.target.checked
-																		? [...field.state.value, branch.id]
-																		: field.state.value.filter(
-																				(id) => id !== branch.id,
-																			),
-																)
-															}
-															aria-invalid={field.state.meta.errors.length > 0}
-															aria-describedby={`${field.name}-feedback`}
-															className="size-4 accent-brand"
-														/>
-														{branch.name}
-														{branch.isPrimary && (
-															<span className="ml-auto text-xs text-brand">
-																{m.primary_branch()}
-															</span>
-														)}
-													</label>
-												))}
-											</div>
-											<p
-												id={`${field.name}-feedback`}
-												className="ui-field-feedback"
-												data-error={field.state.meta.errors.length > 0}
-											>
-												{fieldErrorMessage(field.state.meta.errors) || '\u00A0'}
-											</p>
-										</div>
-									)}
-								/>
+						<div>
+							<div className="mb-2">
+								<div>
+									<p className="text-sm font-semibold">{m.branches()}</p>
+									<p className="mt-1 text-xs text-muted">
+										{m.branch_item_availability_description()}
+									</p>
+								</div>
 							</div>
-						)}
+							<form.AppField
+								name="branchIds"
+								validators={{
+									onChange: ({ value }) =>
+										value.length ? undefined : m.select_at_least_one_location(),
+								}}
+								children={(branchField) => (
+									<form.AppField
+										name="availableBranchIds"
+										children={(availabilityField) => (
+											<div>
+												<div className="grid gap-2">
+													{data.branches.map((branch) => {
+														const assigned = branchField.state.value.includes(
+															branch.id,
+														);
+														const available =
+															availabilityField.state.value.includes(branch.id);
+														return (
+															<div
+																key={branch.id}
+																className="overflow-hidden rounded-ui border border-ui-border bg-surface"
+															>
+																<div className="flex items-center gap-2 bg-surface-muted px-3 py-2.5 text-sm font-bold">
+																	<span className="truncate">
+																		{branch.name}
+																	</span>
+																	{branch.isPrimary ? (
+																		<span className="text-xs text-brand">
+																			{m.primary_branch()}
+																		</span>
+																	) : null}
+																</div>
+																<div className="divide-y divide-ui-border border-t border-ui-border">
+																	<div className="flex items-center gap-4 p-3">
+																		<div className="min-w-0 flex-1">
+																			<p className="text-sm font-semibold">
+																				{m.offer_at_branch()}
+																			</p>
+																			<p className="mt-0.5 text-xs text-muted">
+																				{m.offer_at_branch_hint()}
+																			</p>
+																		</div>
+																		<Switch
+																			checked={assigned}
+																			label={`Offer ${item?.name.en ?? 'item'} at ${branch.name}`}
+																			onCheckedChange={(checked) => {
+																				if (checked) {
+																					branchField.handleChange([
+																						...branchField.state.value,
+																						branch.id,
+																					]);
+																					availabilityField.handleChange([
+																						...availabilityField.state.value,
+																						branch.id,
+																					]);
+																				} else {
+																					branchField.handleChange(
+																						branchField.state.value.filter(
+																							(id) => id !== branch.id,
+																						),
+																					);
+																					availabilityField.handleChange(
+																						availabilityField.state.value.filter(
+																							(id) => id !== branch.id,
+																						),
+																					);
+																				}
+																			}}
+																		/>
+																	</div>
+																	<div className="flex items-center gap-4 p-3">
+																		<div className="min-w-0 flex-1">
+																			<p className="text-sm font-semibold">
+																				{m.branch_stock_status()}
+																			</p>
+																			<p className="mt-0.5 text-xs text-muted">
+																				{assigned && available
+																					? m.available_for_ordering()
+																					: m.out_of_stock_at_location()}
+																			</p>
+																		</div>
+																		<Switch
+																			disabled={!assigned}
+																			checked={assigned && available}
+																			label={`Mark ${item?.name.en ?? 'item'} available at ${branch.name}`}
+																			onCheckedChange={(checked) =>
+																				availabilityField.handleChange(
+																					checked
+																						? [
+																								...availabilityField.state
+																									.value,
+																								branch.id,
+																							]
+																						: availabilityField.state.value.filter(
+																								(id) => id !== branch.id,
+																							),
+																				)
+																			}
+																		/>
+																	</div>
+																</div>
+															</div>
+														);
+													})}
+												</div>
+												<p
+													id={`${branchField.name}-feedback`}
+													className="ui-field-feedback"
+													data-error={branchField.state.meta.errors.length > 0}
+												>
+													{fieldErrorMessage(branchField.state.meta.errors) ||
+														'\u00A0'}
+												</p>
+											</div>
+										)}
+									/>
+								)}
+							/>
+						</div>
 					</section>
 				</div>
 				<div className="flex justify-end gap-2 border-t border-ui-border bg-surface-muted p-4">

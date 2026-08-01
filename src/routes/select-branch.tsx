@@ -28,6 +28,7 @@ export const Route = createFileRoute('/select-branch')({
 	loader: async () => {
 		const dashboard = await getDashboard();
 		if (!dashboard.restaurant) throw redirect({ to: '/dashboard' });
+		if (dashboard.branches.length === 1) throw redirect({ to: '/dashboard' });
 		return dashboard;
 	},
 	component: SelectBranchPage,

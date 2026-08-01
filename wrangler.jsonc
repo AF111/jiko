@@ -80,13 +80,13 @@
 				"EMAIL_FROM": "no-reply@email.jiko.so",
 				"BETTER_AUTH_URL": "https://staging.jiko.so",
 				"R2_PUBLIC_URL": "https://staging.jiko.so/api/images",
-				"STAGING_ACCESS_KEY": "marduufjaad",
 				"TURNSTILE_SITE_KEY": "0x4AAAAAAD_QdXgZLzjVgJjd"
 			},
 			"secrets": {
 				"required": [
 					"BETTER_AUTH_SECRET",
 					"APP_SECRET",
+					"STAGING_ACCESS_KEY_SECRET",
 					"TURNSTILE_SECRET_KEY"
 				]
 			}
@@ -124,7 +124,7 @@
 				}
 			],
 			"vars": {
-				"APP_ENV": "development",
+				"APP_ENV": "production",
 				"BETTER_AUTH_URL": "https://www.jiko.so",
 				"EMAIL_FROM": "no-reply@email.jiko.so",
 				"R2_PUBLIC_URL": "http://cdn.jiko.so",

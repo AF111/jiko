@@ -4,6 +4,7 @@ import { RPCHandler } from '@orpc/server/fetch';
 import { createFileRoute } from '@tanstack/react-router';
 import router from '#/orpc/router';
 import { StrictGetMethodPlugin } from '@orpc/server/plugins';
+import { getORPCRequestContextProps } from '#/orpc/server';
 
 const handler = new RPCHandler(router, {
 	plugins: [new StrictGetMethodPlugin()],
@@ -13,7 +14,7 @@ async function handle({ request }: { request: Request }) {
 	const responseHeaders = new Headers();
 	const { response } = await handler.handle(request, {
 		prefix: '/api/rpc',
-		context: { headers: request.headers, responseHeaders },
+		context: getORPCRequestContextProps({ request, responseHeaders }),
 	});
 
 	if (!response) return new Response('Not Found', { status: 404 });

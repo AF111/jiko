@@ -13,7 +13,6 @@ import {
 	LayoutGrid,
 	Loader2,
 	Mail,
-
 	Minus,
 	Receipt,
 	ShieldCheck,
@@ -344,7 +343,9 @@ function WaitlistForm({ compact = false }: { compact?: boolean }) {
 						</div>
 					)}
 				</form.Field>
-				<form.Subscribe selector={(state) => [state.canSubmit, state.isSubmitting]}>
+				<form.Subscribe
+					selector={(state) => [state.canSubmit, state.isSubmitting]}
+				>
 					{([canSubmit, isSubmitting]) => (
 						<button
 							type="submit"
@@ -390,7 +391,9 @@ function FeatureCard({
 			>
 				<Icon size={21} className={feature.color} />
 			</div>
-			<h3 className="mt-4 text-lg font-black tracking-tight">{feature.title}</h3>
+			<h3 className="mt-4 text-lg font-black tracking-tight">
+				{feature.title}
+			</h3>
 			<p className="mt-2 text-sm leading-6 text-muted">{feature.description}</p>
 			<div className="mt-4 h-0.5 w-8 rounded-full bg-ui-border transition-all duration-300 group-hover:w-12 group-hover:bg-secondary" />
 		</div>
@@ -426,7 +429,7 @@ function WhatsNewPage() {
 						discounts, and smart kitchen displays — built specifically for
 						Somalia and East Africa.
 					</p>
-					
+
 					{/* Embedded Waitlist */}
 					<div className="mx-auto mt-10 max-w-md">
 						<WaitlistForm />
@@ -450,7 +453,7 @@ function WhatsNewPage() {
 				<div className="absolute bottom-0 left-0 p-20 opacity-5 pointer-events-none">
 					<WifiOff size={400} />
 				</div>
-				
+
 				<div className="mx-auto max-w-6xl px-5 py-20 sm:px-8 sm:py-28 relative z-10">
 					<div className="text-center">
 						<p className="text-sm font-black uppercase tracking-[0.2em] text-primary">
@@ -460,7 +463,9 @@ function WhatsNewPage() {
 							Everything under one roof
 						</h2>
 						<p className="mx-auto mt-4 max-w-2xl text-base leading-7 text-muted">
-							From managing a single cafe to operating a multi-branch empire, Jiko handles every part of your operation so you can focus on the food.
+							From managing a single cafe to operating a multi-branch empire,
+							Jiko handles every part of your operation so you can focus on the
+							food.
 						</p>
 					</div>
 					<div className="mt-14 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
@@ -483,7 +488,8 @@ function WhatsNewPage() {
 						</h2>
 						<p className="mt-4 max-w-lg text-base leading-7 text-muted">
 							A real-time dashboard that keeps you connected to every branch,
-							every register, and every order — no matter where you are. Designed to be learned in minutes by cashiers and managers alike.
+							every register, and every order — no matter where you are.
+							Designed to be learned in minutes by cashiers and managers alike.
 						</p>
 						<div className="mt-8 space-y-2.5">
 							{capabilities.map((item, i) => {
@@ -513,7 +519,9 @@ function WhatsNewPage() {
 											<p className="text-sm font-black">{item.label}</p>
 											<p
 												className={`overflow-hidden text-sm leading-6 text-muted transition-all duration-300 ${
-													isActive ? 'mt-1 max-h-24 opacity-100' : 'max-h-0 opacity-0'
+													isActive
+														? 'mt-1 max-h-24 opacity-100'
+														: 'max-h-0 opacity-0'
 												}`}
 											>
 												{item.detail}
@@ -524,7 +532,7 @@ function WhatsNewPage() {
 							})}
 						</div>
 					</div>
-					
+
 					<div className="relative mx-auto w-full max-w-md lg:mx-0 lg:max-w-none">
 						<div className="absolute -inset-6 rounded-[2rem] bg-secondary/8 blur-3xl" />
 						<div className="relative overflow-hidden rounded-ui border border-ui-border bg-surface shadow-2xl shadow-secondary/10">
@@ -559,9 +567,13 @@ function WhatsNewPage() {
 										key={stat.label}
 										className="rounded-ui border border-ui-border bg-surface-muted p-4"
 									>
-										<p className="text-[11px] font-bold text-muted">{stat.label}</p>
+										<p className="text-[11px] font-bold text-muted">
+											{stat.label}
+										</p>
 										<div className="mt-2 flex items-end justify-between gap-2">
-											<p className="text-xl font-black tracking-tight">{stat.value}</p>
+											<p className="text-xl font-black tracking-tight">
+												{stat.value}
+											</p>
 											{stat.change && (
 												<p className="text-[10px] font-bold text-success">
 													{stat.change}
@@ -631,10 +643,11 @@ function WhatsNewPage() {
 							Built differently for Mogadishu
 						</h2>
 						<p className="mx-auto mt-4 max-w-2xl text-base leading-7 text-muted">
-							See how Jiko outshines generic, legacy, and cloud-only POS systems currently used in the local market.
+							See how Jiko outshines generic, legacy, and cloud-only POS systems
+							currently used in the local market.
 						</p>
 					</div>
-					
+
 					<div className="mt-14 overflow-x-auto rounded-ui border border-ui-border bg-surface shadow-xl shadow-secondary/5">
 						<table className="w-full text-left text-sm">
 							<thead className="border-b border-ui-border bg-surface-muted text-xs uppercase tracking-wider text-muted">
@@ -650,7 +663,10 @@ function WhatsNewPage() {
 							</thead>
 							<tbody className="divide-y divide-ui-border">
 								{competitors.map((comp) => (
-									<tr key={comp.name} className={comp.name === 'Jiko' ? 'bg-danger-tint/30' : ''}>
+									<tr
+										key={comp.name}
+										className={comp.name === 'Jiko' ? 'bg-danger-tint/30' : ''}
+									>
 										<td className="p-4 font-black">
 											{comp.name}
 											{comp.name === 'Jiko' && (
@@ -660,22 +676,46 @@ function WhatsNewPage() {
 											)}
 										</td>
 										<td className="p-4">
-											{comp.offline ? <CheckCircle2 size={18} className="text-success" /> : <Minus size={18} className="text-muted/50" />}
+											{comp.offline ? (
+												<CheckCircle2 size={18} className="text-success" />
+											) : (
+												<Minus size={18} className="text-muted/50" />
+											)}
 										</td>
 										<td className="p-4">
-											{comp.kds ? <CheckCircle2 size={18} className="text-success" /> : <Minus size={18} className="text-muted/50" />}
+											{comp.kds ? (
+												<CheckCircle2 size={18} className="text-success" />
+											) : (
+												<Minus size={18} className="text-muted/50" />
+											)}
 										</td>
 										<td className="p-4">
-											{comp.loyalty ? <CheckCircle2 size={18} className="text-success" /> : <Minus size={18} className="text-muted/50" />}
+											{comp.loyalty ? (
+												<CheckCircle2 size={18} className="text-success" />
+											) : (
+												<Minus size={18} className="text-muted/50" />
+											)}
 										</td>
 										<td className="p-4">
-											{comp.multi ? <CheckCircle2 size={18} className="text-success" /> : <Minus size={18} className="text-muted/50" />}
+											{comp.multi ? (
+												<CheckCircle2 size={18} className="text-success" />
+											) : (
+												<Minus size={18} className="text-muted/50" />
+											)}
 										</td>
 										<td className="p-4">
-											{comp.lingual ? <CheckCircle2 size={18} className="text-success" /> : <Minus size={18} className="text-muted/50" />}
+											{comp.lingual ? (
+												<CheckCircle2 size={18} className="text-success" />
+											) : (
+												<Minus size={18} className="text-muted/50" />
+											)}
 										</td>
 										<td className="p-4">
-											{comp.ledger ? <CheckCircle2 size={18} className="text-success" /> : <Minus size={18} className="text-muted/50" />}
+											{comp.ledger ? (
+												<CheckCircle2 size={18} className="text-success" />
+											) : (
+												<Minus size={18} className="text-muted/50" />
+											)}
 										</td>
 									</tr>
 								))}
@@ -696,14 +736,20 @@ function WhatsNewPage() {
 							Trusted by early adopters
 						</h2>
 						<p className="mx-auto mt-4 max-w-2xl text-base leading-7 text-muted">
-							We're quietly testing Jiko with some of the busiest spots in town. Here's what they have to say about the experience.
+							We're quietly testing Jiko with some of the busiest spots in town.
+							Here's what they have to say about the experience.
 						</p>
 					</div>
-					
+
 					<div className="mt-14 grid gap-6 sm:grid-cols-3">
 						{testimonials.map((test) => (
-							<div key={test.id} className="rounded-ui border border-ui-border bg-surface p-6 shadow-sm">
-								<p className="text-sm leading-6 text-foreground italic">"{test.quote}"</p>
+							<div
+								key={test.id}
+								className="rounded-ui border border-ui-border bg-surface p-6 shadow-sm"
+							>
+								<p className="text-sm leading-6 text-foreground italic">
+									"{test.quote}"
+								</p>
 								<div className="mt-6 flex items-center gap-3">
 									<img
 										src={diceBearAvatar(test.initials)}
@@ -712,7 +758,9 @@ function WhatsNewPage() {
 									/>
 									<div>
 										<p className="text-sm font-black">{test.author}</p>
-										<p className="text-xs text-muted font-semibold">{test.type}</p>
+										<p className="text-xs text-muted font-semibold">
+											{test.type}
+										</p>
 									</div>
 								</div>
 							</div>
@@ -734,21 +782,35 @@ function WhatsNewPage() {
 							</h2>
 						</div>
 					</div>
-					
+
 					<div className="mt-12">
-						<Link to="/blogs" className="group block rounded-ui border border-ui-border bg-surface p-8 shadow-sm transition-all hover:border-ui-border-strong hover:shadow-md max-w-3xl">
+						<Link
+							to="/static-blog"
+							className="group block rounded-ui border border-ui-border bg-surface p-8 shadow-sm transition-all hover:border-ui-border-strong hover:shadow-md max-w-3xl"
+						>
 							<div className="flex items-center gap-2 mb-4">
-								<span className="rounded-full bg-primary/10 px-3 py-1 text-xs font-semibold text-primary">Market Analysis</span>
-								<span className="text-xs font-semibold text-muted">July 29, 2026</span>
+								<span className="rounded-full bg-primary/10 px-3 py-1 text-xs font-semibold text-primary">
+									Market Analysis
+								</span>
+								<span className="text-xs font-semibold text-muted">
+									July 29, 2026
+								</span>
 							</div>
 							<h3 className="text-2xl font-black group-hover:text-primary transition-colors">
-								Beyond the basic register: Why East African restaurants are switching to Jiko
+								Beyond the basic register: Why East African restaurants are
+								switching to Jiko
 							</h3>
 							<p className="mt-4 text-base leading-7 text-muted line-clamp-3">
-								A deep dive into why generic POS systems fail in East Africa, and why Jiko is the ultimate operating system for modern restaurants in Somalia. We explore the limitations of global ERPs and basic cloud tools.
+								A deep dive into why generic POS systems fail in East Africa,
+								and why Jiko is the ultimate operating system for modern
+								restaurants in Somalia. We explore the limitations of global
+								ERPs and basic cloud tools.
 							</p>
 							<div className="mt-6 flex items-center gap-2 text-sm font-black text-primary">
-								Read full article <span className="transition-transform group-hover:translate-x-1">→</span>
+								Read full article{' '}
+								<span className="transition-transform group-hover:translate-x-1">
+									→
+								</span>
 							</div>
 						</Link>
 					</div>
@@ -770,7 +832,7 @@ function WhatsNewPage() {
 						complete Jiko platform — built Somali-first, for restaurants
 						everywhere.
 					</p>
-					
+
 					<div className="mx-auto mt-10 max-w-md bg-white p-2 rounded-ui shadow-2xl">
 						<WaitlistForm compact />
 					</div>

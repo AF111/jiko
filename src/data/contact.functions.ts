@@ -9,9 +9,19 @@ const CONTACT_ADDRESS = 'contact@jiko.so';
 const CONTACT_FROM = 'no-reply@email.jiko.so';
 
 const contactInput = z.object({
-	name: z.string().trim().min(2).max(100).regex(/^[^\r\n]+$/),
+	name: z
+		.string()
+		.trim()
+		.min(2)
+		.max(100)
+		.regex(/^[^\r\n]+$/),
 	email: z.email().trim().max(254),
-	subject: z.string().trim().min(3).max(120).regex(/^[^\r\n]+$/),
+	subject: z
+		.string()
+		.trim()
+		.min(3)
+		.max(120)
+		.regex(/^[^\r\n]+$/),
 	message: z.string().trim().min(10).max(5_000),
 	turnstileToken: z.string().trim().min(1).max(2_048),
 	website: z.string().trim().max(200).default(''),

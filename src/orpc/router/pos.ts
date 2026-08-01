@@ -32,6 +32,8 @@ import {
 	diningTables,
 	discountBranches,
 	discounts,
+	displayLoginAttempts,
+	displaySessions,
 	displayTokens,
 	itemBranches,
 	itemCategories,
@@ -61,8 +63,9 @@ import {
 	isOrderLocked,
 	itemRefundAllocation,
 	loyaltyAward,
+	nextCashierKitchenState,
 	nextOrderWorkflowState,
-	orderDateInTimeZone,
+	orderDateUtc,
 	orderReference,
 	partialRefundState,
 	posOrderTotals,
@@ -76,12 +79,31 @@ import {
 import { writeAuditLogBestEffort } from '#/lib/audit-log.server';
 import { isStockConstraintFailure } from '#/lib/db-errors';
 import {
+	customerHasOrders,
+	deleteCustomerRecord,
+} from '#/lib/customer-management.server';
+import {
+	assertUniqueCustomerIdentity,
+	customerIdentityValues,
+	throwCustomerIdentityConstraint,
+} from '#/lib/customer-identity.server';
+import {
+	createDisplayPassword,
 	createDisplayToken,
+	decryptDisplayPassword,
 	decryptDisplayToken,
 	displayTokenPrefix,
+	encryptDisplayPassword,
 	encryptDisplayToken,
+	hashDisplayPassword,
 	hashDisplayToken,
+	verifyDisplayPassword,
 } from '#/lib/display-token';
+import {
+	createDisplaySession,
+	requireDisplaySession,
+} from '#/lib/display-session.server';
+import { keyedHash } from '#/lib/customer-session.server';
 import { guardedInventoryDeduction } from '#/lib/inventory.server';
 import { createNotification } from '#/lib/notifications.server';
 import {
@@ -104,8 +126,8 @@ import {
 	requireWorkspace,
 } from '#/orpc/workspace';
 
-type ORPCContext = { headers: Headers };
-const procedure = os.$context<ORPCContext>();
+import { procedure, type ORPCContext } from '../server';
+
 const branchInput = z.object({ branchId: z.string().min(1).optional() });
 const sessionInput = branchInput.extend({
 	sessionId: z.string().min(1),
@@ -126,6 +148,14 @@ const paymentAllocationSchema = z.object({
 	amount: z.number().min(0).max(10_000_000),
 });
 const orderTypeSchema = z.enum(['dine_in', 'takeaway', 'delivery']);
+const customerInputFields = {
+	name: z.string().trim().min(1).max(100),
+	email: z.string().trim().email().or(z.literal('')),
+	phone: z.string().trim().max(40),
+	notes: z.string().trim().max(500),
+};
+const hasCustomerContact = (value: { email: string; phone: string }) =>
+	Boolean(value.email.trim() || value.phone.trim());
 
 const cartLineSchema = z.object({
 	itemId: z.string().min(1),
@@ -342,71 +372,74 @@ async function nextOrderNumber(restaurantId: string, orderDate: string) {
 }
 
 async function orderBundle(order: typeof orders.$inferSelect) {
-	const [customer, floor, table, cashier, lines] = await Promise.all([
-		order.customerId
-			? db.query.customers.findFirst({
-					where: eq(customers.id, order.customerId),
-				})
-			: null,
-		order.floorId
-			? db.query.diningFloors.findFirst({
-					where: eq(diningFloors.id, order.floorId),
-				})
-			: null,
-		order.tableId
-			? db.query.diningTables.findFirst({
-					where: eq(diningTables.id, order.tableId),
-				})
-			: null,
-		order.cashierId
-			? db.query.users.findFirst({ where: eq(users.id, order.cashierId) })
-			: null,
-		db.select().from(orderLines).where(eq(orderLines.orderId, order.id)),
-	]);
-	const [modifiers, payments, lineRefundRows, refundRows, pendingIntent] =
-		await Promise.all([
-			lines.length
-				? db
-						.select()
-						.from(orderLineModifiers)
-						.where(
-							inArray(
-								orderLineModifiers.orderLineId,
-								lines.map((line) => line.id),
-							),
-						)
-				: [],
-			db
+	// This detail view used to burst ten reads in parallel. On D1 that can
+	// intermittently reject the request and appear as a random POS 500.
+	const customer = order.customerId
+		? await db.query.customers.findFirst({
+				where: eq(customers.id, order.customerId),
+			})
+		: null;
+	const floor = order.floorId
+		? await db.query.diningFloors.findFirst({
+				where: eq(diningFloors.id, order.floorId),
+			})
+		: null;
+	const table = order.tableId
+		? await db.query.diningTables.findFirst({
+				where: eq(diningTables.id, order.tableId),
+			})
+		: null;
+	const cashier = order.cashierId
+		? await db.query.users.findFirst({ where: eq(users.id, order.cashierId) })
+		: null;
+	const lineRows = await db
+		.select({ line: orderLines, itemSlug: items.slug })
+		.from(orderLines)
+		.leftJoin(items, eq(items.id, orderLines.itemId))
+		.where(eq(orderLines.orderId, order.id));
+	const lines = lineRows.map(({ line, itemSlug }) => ({ ...line, itemSlug }));
+	const modifiers = lines.length
+		? await db
 				.select()
-				.from(orderPayments)
-				.where(eq(orderPayments.orderId, order.id))
-				.orderBy(asc(orderPayments.createdAt)),
-			lines.length
-				? db
-						.select()
-						.from(orderLineRefunds)
-						.where(
-							inArray(
-								orderLineRefunds.orderLineId,
-								lines.map((line) => line.id),
-							),
-						)
-				: [],
-			db
+				.from(orderLineModifiers)
+				.where(
+					inArray(
+						orderLineModifiers.orderLineId,
+						lines.map((line) => line.id),
+					),
+				)
+		: [];
+	const payments = await db
+		.select()
+		.from(orderPayments)
+		.where(eq(orderPayments.orderId, order.id))
+		.orderBy(asc(orderPayments.createdAt));
+	const lineRefundRows = lines.length
+		? await db
 				.select()
-				.from(orderRefunds)
-				.where(eq(orderRefunds.orderId, order.id))
-				.orderBy(desc(orderRefunds.createdAt)),
-			order.paymentStatus === 'awaiting_payment'
-				? db.query.paymentIntents.findFirst({
-						where: and(
-							eq(paymentIntents.orderId, order.id),
-							eq(paymentIntents.restaurantId, order.restaurantId),
-							eq(paymentIntents.status, 'pending'),
-						),
-					})
-				: null,
-		]);
+				.from(orderLineRefunds)
+				.where(
+					inArray(
+						orderLineRefunds.orderLineId,
+						lines.map((line) => line.id),
+					),
+				)
+		: [];
+	const refundRows = await db
+		.select()
+		.from(orderRefunds)
+		.where(eq(orderRefunds.orderId, order.id))
+		.orderBy(desc(orderRefunds.createdAt));
+	const pendingIntent =
+		order.paymentStatus === 'awaiting_payment'
+			? await db.query.paymentIntents.findFirst({
+					where: and(
+						eq(paymentIntents.orderId, order.id),
+						eq(paymentIntents.restaurantId, order.restaurantId),
+						eq(paymentIntents.status, 'pending'),
+					),
+				})
+			: null;
 	const refundCashiers = refundRows.length
 		? await db
 				.select({ id: users.id, name: users.name })
@@ -440,6 +473,7 @@ async function orderBundle(order: typeof orders.$inferSelect) {
 		pendingPayment: pendingIntent
 			? {
 					provider: pendingIntent.provider,
+					paymentAccountId: pendingIntent.paymentAccountId,
 					providerLabel:
 						pendingIntent.paymentAccountSnapshot?.providerLabel ??
 						pendingIntent.instruction.label ??
@@ -520,7 +554,9 @@ async function kitchenOrdersForBranch(branch: typeof restaurants.$inferSelect) {
 			),
 		)
 		.orderBy(asc(orders.sentAt), asc(orders.createdAt));
-	return Promise.all(rows.map(kitchenOrderBundle));
+	const bundled = [];
+	for (const row of rows) bundled.push(await kitchenOrderBundle(row));
+	return bundled;
 }
 
 async function resolveOrderLines(
@@ -528,30 +564,31 @@ async function resolveOrderLines(
 	inputLines: z.infer<typeof cartLineSchema>[],
 ) {
 	const itemIds = [...new Set(inputLines.map((line) => line.itemId))];
-	const [itemRows, assignments, variantRows, groupRows] = await Promise.all([
-		db.select().from(items).where(inArray(items.id, itemIds)),
-		db
-			.select()
-			.from(itemBranches)
-			.where(
-				and(
-					eq(itemBranches.restaurantId, branchId),
-					inArray(itemBranches.itemId, itemIds),
-				),
+	const itemRows = await db
+		.select()
+		.from(items)
+		.where(inArray(items.id, itemIds));
+	const assignments = await db
+		.select()
+		.from(itemBranches)
+		.where(
+			and(
+				eq(itemBranches.restaurantId, branchId),
+				inArray(itemBranches.itemId, itemIds),
 			),
-		db
-			.select()
-			.from(variants)
-			.where(
-				inArray(variants.id, [
-					...new Set(inputLines.flatMap((line) => line.variantIds)),
-				]),
-			),
-		db
-			.select()
-			.from(variantGroups)
-			.where(inArray(variantGroups.itemId, itemIds)),
-	]);
+		);
+	const variantRows = await db
+		.select()
+		.from(variants)
+		.where(
+			inArray(variants.id, [
+				...new Set(inputLines.flatMap((line) => line.variantIds)),
+			]),
+		);
+	const groupRows = await db
+		.select()
+		.from(variantGroups)
+		.where(inArray(variantGroups.itemId, itemIds));
 	const itemMap = new Map(itemRows.map((item) => [item.id, item]));
 	const assignmentMap = new Map(
 		assignments.map((assignment) => [assignment.itemId, assignment]),
@@ -564,7 +601,13 @@ async function resolveOrderLines(
 	const resolved = inputLines.map((line) => {
 		const item = itemMap.get(line.itemId);
 		const assignment = assignmentMap.get(line.itemId);
-		if (!item || !assignment || !item.isAvailable || !item.isVisible)
+		if (
+			!item ||
+			!assignment ||
+			!item.isAvailable ||
+			!assignment.isAvailable ||
+			!item.isVisible
+		)
 			throw new Error('One or more items are unavailable at this branch');
 		if (item.isOutOfStock) throw new Error(`${item.name.en} is out of stock`);
 		const selected = line.variantIds.map((id) => {
@@ -686,30 +729,26 @@ async function recordPayments({
 	)
 		throw new Error('Order is already paid');
 	if (!allocations.length) throw new Error('Add at least one payment method');
-	const [costRows, customer, branch, pendingIntent] = await Promise.all([
-		db
-			.select({
-				value: sum(
-					sql<number>`${orderLines.unitCost} * ${orderLines.quantity}`,
-				),
+	const costRows = await db
+		.select({
+			value: sum(sql<number>`${orderLines.unitCost} * ${orderLines.quantity}`),
+		})
+		.from(orderLines)
+		.where(eq(orderLines.orderId, order.id));
+	const customer = order.customerId
+		? await db.query.customers.findFirst({
+				where: eq(customers.id, order.customerId),
 			})
-			.from(orderLines)
-			.where(eq(orderLines.orderId, order.id)),
-		order.customerId
-			? db.query.customers.findFirst({
-					where: eq(customers.id, order.customerId),
-				})
-			: null,
-		db.query.restaurants.findFirst({
-			where: eq(restaurants.id, order.restaurantId),
-		}),
-		db.query.paymentIntents.findFirst({
-			where: and(
-				eq(paymentIntents.orderId, order.id),
-				eq(paymentIntents.status, 'pending'),
-			),
-		}),
-	]);
+		: null;
+	const branch = await db.query.restaurants.findFirst({
+		where: eq(restaurants.id, order.restaurantId),
+	});
+	const pendingIntent = await db.query.paymentIntents.findFirst({
+		where: and(
+			eq(paymentIntents.orderId, order.id),
+			eq(paymentIntents.status, 'pending'),
+		),
+	});
 	const creditUsed = allocations
 		.filter((allocation) => allocation.method === 'customer_credit')
 		.reduce((total, allocation) => total + allocation.amount, 0);
@@ -1495,87 +1534,80 @@ export const bootstrap = procedure
 			.where(
 				and(
 					eq(itemBranches.restaurantId, branch.id),
+					eq(itemBranches.isAvailable, true),
 					eq(items.isAvailable, true),
 					eq(items.isVisible, true),
 				),
 			)
 			.orderBy(asc(items.sortOrder));
 		const itemIds = assignments.map((row) => row.item.id);
-		const [
-			categoryRows,
-			categoryLinks,
-			groupRows,
-			variantRows,
-			floors,
-			tables,
-			discountRows,
-			paymentMethods,
-		] = await Promise.all([
-			db
-				.select()
-				.from(categories)
-				.where(eq(categories.restaurantId, business.id))
-				.orderBy(asc(categories.sortOrder)),
-			itemIds.length
-				? db
-						.select()
-						.from(itemCategories)
-						.where(inArray(itemCategories.itemId, itemIds))
-				: Promise.resolve([]),
-			itemIds.length
-				? db
-						.select()
-						.from(variantGroups)
-						.where(inArray(variantGroups.itemId, itemIds))
-						.orderBy(asc(variantGroups.sortOrder))
-				: Promise.resolve([]),
-			itemIds.length
-				? db
-						.select()
-						.from(variants)
-						.where(inArray(variants.itemId, itemIds))
-						.orderBy(asc(variants.name))
-				: Promise.resolve([]),
-			db
-				.select()
-				.from(diningFloors)
-				.where(eq(diningFloors.restaurantId, branch.id))
-				.orderBy(asc(diningFloors.sortOrder)),
-			db
-				.select()
-				.from(diningTables)
-				.where(
-					and(
-						eq(diningTables.restaurantId, branch.id),
-						eq(diningTables.isActive, true),
-					),
-				)
-				.orderBy(asc(diningTables.sortOrder)),
-			db
-				.select()
-				.from(discounts)
-				.where(
-					and(
-						eq(discounts.restaurantId, business.id),
-						eq(discounts.isActive, true),
-						or(
-							eq(discounts.allBranches, true),
-							exists(
-								db
-									.select({ id: discountBranches.id })
-									.from(discountBranches)
-									.where(
-										and(
-											eq(discountBranches.discountId, discounts.id),
-											eq(discountBranches.restaurantId, branch.id),
-										),
+		const categoryRows = await db
+			.select()
+			.from(categories)
+			.where(eq(categories.restaurantId, business.id))
+			.orderBy(asc(categories.sortOrder));
+		const categoryLinks = itemIds.length
+			? await db
+					.select()
+					.from(itemCategories)
+					.where(inArray(itemCategories.itemId, itemIds))
+			: [];
+		const groupRows = itemIds.length
+			? await db
+					.select()
+					.from(variantGroups)
+					.where(inArray(variantGroups.itemId, itemIds))
+					.orderBy(asc(variantGroups.sortOrder))
+			: [];
+		const variantRows = itemIds.length
+			? await db
+					.select()
+					.from(variants)
+					.where(inArray(variants.itemId, itemIds))
+					.orderBy(asc(variants.name))
+			: [];
+		const floors = await db
+			.select()
+			.from(diningFloors)
+			.where(eq(diningFloors.restaurantId, branch.id))
+			.orderBy(asc(diningFloors.sortOrder));
+		const tables = await db
+			.select()
+			.from(diningTables)
+			.where(
+				and(
+					eq(diningTables.restaurantId, branch.id),
+					eq(diningTables.isActive, true),
+				),
+			)
+			.orderBy(asc(diningTables.sortOrder));
+		const discountRows = await db
+			.select()
+			.from(discounts)
+			.where(
+				and(
+					eq(discounts.restaurantId, business.id),
+					eq(discounts.isActive, true),
+					or(
+						eq(discounts.allBranches, true),
+						exists(
+							db
+								.select({ id: discountBranches.id })
+								.from(discountBranches)
+								.where(
+									and(
+										eq(discountBranches.discountId, discounts.id),
+										eq(discountBranches.restaurantId, branch.id),
 									),
-							),
+								),
 						),
 					),
 				),
-			availablePosPaymentMethods(business.id, branch.id),
-		]);
+			);
+		const paymentMethods = await availablePosPaymentMethods(
+			business.id,
+			branch.id,
+		);
 		return {
 			business: {
 				id: business.id,
@@ -1584,8 +1616,16 @@ export const bootstrap = procedure
 				receiptHeader: business.receiptHeader,
 				receiptFooter: business.receiptFooter,
 			},
-			branches,
-			branch,
+			branches: branches.map((candidate) => ({
+				...candidate,
+				timeZone: business.timeZone,
+				timeFormat: business.timeFormat,
+			})),
+			branch: {
+				...branch,
+				timeZone: business.timeZone,
+				timeFormat: business.timeFormat,
+			},
 			operator: {
 				id: user.id,
 				name: currentOperator?.name ?? (user.name.trim() || 'Staff member'),
@@ -1623,8 +1663,8 @@ export const searchCustomers = procedure
 			input.branchId,
 		);
 		const pattern = `%${input.search.toLowerCase()}%`;
-		return db
-			.select()
+		const rows = await db
+			.select({ customer: customers, hasOrders: customerHasOrders() })
 			.from(customers)
 			.where(
 				and(
@@ -1638,6 +1678,140 @@ export const searchCustomers = procedure
 			)
 			.orderBy(desc(customers.createdAt))
 			.limit(12);
+		return rows.map((row) => ({
+			...row.customer,
+			hasOrders: Boolean(row.hasOrders),
+		}));
+	});
+
+export const createCustomer = procedure
+	.input(
+		branchInput.extend(customerInputFields).refine(hasCustomerContact, {
+			message: 'Enter a phone number or email address',
+			path: ['phone'],
+		}),
+	)
+	.handler(async ({ context, input }) => {
+		const { business, user } = await requirePosOperator(
+			context.headers,
+			input.branchId,
+		);
+		const identity = customerIdentityValues(input);
+		await assertUniqueCustomerIdentity({
+			restaurantId: business.id,
+			phoneKey: identity.phoneKey,
+			email: identity.email,
+		});
+		let created: Array<typeof customers.$inferSelect>;
+		try {
+			created = await db
+				.insert(customers)
+				.values({
+					id: ulid(),
+					restaurantId: business.id,
+					createdByUserId: user.id,
+					name: input.name,
+					...identity,
+					notes: input.notes,
+				})
+				.returning();
+		} catch (cause) {
+			throwCustomerIdentityConstraint(cause);
+		}
+		if (!created[0]) throw new Error('Unable to create customer');
+		return { ...created[0], hasOrders: false };
+	});
+
+export const updateCustomer = procedure
+	.input(
+		branchInput
+			.extend({ ...customerInputFields, id: z.string().min(1) })
+			.refine(hasCustomerContact, {
+				message: 'Enter a phone number or email address',
+				path: ['phone'],
+			}),
+	)
+	.handler(async ({ context, input }) => {
+		const { business } = await requirePosOperator(
+			context.headers,
+			input.branchId,
+		);
+		const identity = customerIdentityValues(input);
+		await assertUniqueCustomerIdentity({
+			restaurantId: business.id,
+			phoneKey: identity.phoneKey,
+			email: identity.email,
+			excludeCustomerId: input.id,
+		});
+		let updated: Array<typeof customers.$inferSelect>;
+		try {
+			updated = await db
+				.update(customers)
+				.set({
+					name: input.name,
+					...identity,
+					notes: input.notes,
+				})
+				.where(
+					and(
+						eq(customers.id, input.id),
+						eq(customers.restaurantId, business.id),
+					),
+				)
+				.returning();
+		} catch (cause) {
+			throwCustomerIdentityConstraint(cause);
+		}
+		if (!updated[0]) throw new Error('Customer not found');
+		const order = await db.query.orders.findFirst({
+			where: eq(orders.customerId, updated[0].id),
+			columns: { id: true },
+		});
+		return { ...updated[0], hasOrders: Boolean(order) };
+	});
+
+export const deleteCustomer = procedure
+	.input(branchInput.extend({ id: z.string().min(1) }))
+	.handler(async ({ context, input }) => {
+		const { business, user } = await requirePosOperator(
+			context.headers,
+			input.branchId,
+		);
+		return deleteCustomerRecord({
+			customerId: input.id,
+			restaurantId: business.id,
+			requireCreatedByUserId: user.id,
+		});
+	});
+
+export const setCustomerStatus = procedure
+	.input(
+		branchInput.extend({
+			id: z.string().min(1),
+			status: z.enum(['active', 'banned']),
+		}),
+	)
+	.handler(async ({ context, input }) => {
+		const { business, user } = await requirePosOperator(
+			context.headers,
+			input.branchId,
+		);
+		const updated = await db
+			.update(customers)
+			.set({
+				status: input.status,
+				bannedAt: input.status === 'banned' ? new Date() : null,
+				bannedByUserId: input.status === 'banned' ? user.id : null,
+			})
+			.where(
+				and(
+					eq(customers.id, input.id),
+					eq(customers.restaurantId, business.id),
+				),
+			)
+			.returning({ id: customers.id, status: customers.status });
+		if (!updated[0]) throw new Error('Customer not found');
+		return updated[0];
 	});
 
 export const validateDiscount = procedure
@@ -1801,10 +1975,8 @@ export const registerSummary = procedure
 			user.id,
 			input.sessionId,
 		);
-		const [movements, configured] = await Promise.all([
-			sessionMovements(session.id),
-			configuredRegisterMethods(business.id, branch.id),
-		]);
+		const movements = await sessionMovements(session.id);
+		const configured = await configuredRegisterMethods(business.id, branch.id);
 		const summary = registerReconciliation(
 			session.openingFloat,
 			movements,
@@ -1930,10 +2102,11 @@ export const closeRegister = procedure
 			});
 		const summary = await (async () => {
 			try {
-				const [movements, configured] = await Promise.all([
-					sessionMovements(session.id),
-					configuredRegisterMethods(business.id, branch.id),
-				]);
+				const movements = await sessionMovements(session.id);
+				const configured = await configuredRegisterMethods(
+					business.id,
+					branch.id,
+				);
 				const expectedSummary = registerReconciliation(
 					session.openingFloat,
 					movements,
@@ -2116,6 +2289,24 @@ export const saveOrder = procedure
 				),
 			});
 			if (!customer) throw new Error('Customer not found');
+			if (customer.status === 'banned') {
+				const alreadyAttached = input.orderId
+					? await db.query.orders.findFirst({
+							where: and(
+								eq(orders.id, input.orderId),
+								eq(orders.restaurantId, branch.id),
+								eq(orders.cashierId, user.id),
+								eq(orders.customerId, customer.id),
+								eq(orders.status, 'held'),
+							),
+							columns: { id: true },
+						})
+					: null;
+				if (!alreadyAttached)
+					throw new ORPCError('FORBIDDEN', {
+						message: 'Banned customers cannot be attached to new orders',
+					});
+			}
 		}
 		const { resolved, requestedStock, groupMap } = await resolveOrderLines(
 			branch.id,
@@ -2151,8 +2342,7 @@ export const saveOrder = procedure
 			if (!existing) throw new Error('Held order not found');
 		}
 		const orderId = existing?.id ?? ulid();
-		const orderDate =
-			existing?.orderDate ?? orderDateInTimeZone(new Date(), branch.timeZone);
+		const orderDate = existing?.orderDate ?? orderDateUtc(new Date());
 		const orderNumber =
 			existing?.orderNumber ?? (await nextOrderNumber(branch.id, orderDate));
 		const orderRef =
@@ -2492,26 +2682,24 @@ export const listPastOrders = procedure
 			cashierName: users.name,
 			customerName: customers.name,
 		};
-		const [rows, totals] = await Promise.all([
-			db
-				.select(selection)
-				.from(orders)
-				.leftJoin(users, eq(users.id, orders.cashierId))
-				.leftJoin(customers, eq(customers.id, orders.customerId))
-				.where(and(...pageConditions))
-				.orderBy(
-					desc(orders.orderDate),
-					desc(orders.orderNumber),
-					desc(orders.id),
-				)
-				.limit(input.limit + 1),
-			db
-				.select({ value: count() })
-				.from(orders)
-				.leftJoin(users, eq(users.id, orders.cashierId))
-				.leftJoin(customers, eq(customers.id, orders.customerId))
-				.where(and(...baseConditions)),
-		]);
+		const rows = await db
+			.select(selection)
+			.from(orders)
+			.leftJoin(users, eq(users.id, orders.cashierId))
+			.leftJoin(customers, eq(customers.id, orders.customerId))
+			.where(and(...pageConditions))
+			.orderBy(
+				desc(orders.orderDate),
+				desc(orders.orderNumber),
+				desc(orders.id),
+			)
+			.limit(input.limit + 1);
+		const totals = await db
+			.select({ value: count() })
+			.from(orders)
+			.leftJoin(users, eq(users.id, orders.cashierId))
+			.leftJoin(customers, eq(customers.id, orders.customerId))
+			.where(and(...baseConditions));
 		return toCursorPage(
 			rows,
 			input.limit,
@@ -2998,28 +3186,26 @@ export const listPosSessions = procedure
 			cashierName: users.name,
 			cashierEmail: users.email,
 		};
-		const [rows, totalRows] = await Promise.all([
-			db
-				.select(selection)
-				.from(posRegisterSessions)
-				.innerJoin(
-					restaurants,
-					eq(restaurants.id, posRegisterSessions.restaurantId),
-				)
-				.innerJoin(users, eq(users.id, posRegisterSessions.openedById))
-				.where(and(...pageConditions))
-				.orderBy(desc(posRegisterSessions.id))
-				.limit(input.limit + 1),
-			db
-				.select({ value: count() })
-				.from(posRegisterSessions)
-				.innerJoin(
-					restaurants,
-					eq(restaurants.id, posRegisterSessions.restaurantId),
-				)
-				.innerJoin(users, eq(users.id, posRegisterSessions.openedById))
-				.where(and(...conditions)),
-		]);
+		const rows = await db
+			.select(selection)
+			.from(posRegisterSessions)
+			.innerJoin(
+				restaurants,
+				eq(restaurants.id, posRegisterSessions.restaurantId),
+			)
+			.innerJoin(users, eq(users.id, posRegisterSessions.openedById))
+			.where(and(...pageConditions))
+			.orderBy(desc(posRegisterSessions.id))
+			.limit(input.limit + 1);
+		const totalRows = await db
+			.select({ value: count() })
+			.from(posRegisterSessions)
+			.innerJoin(
+				restaurants,
+				eq(restaurants.id, posRegisterSessions.restaurantId),
+			)
+			.innerJoin(users, eq(users.id, posRegisterSessions.openedById))
+			.where(and(...conditions));
 		return toCursorPage(
 			rows,
 			input.limit,
@@ -3051,29 +3237,26 @@ export const getPosSession = procedure
 		const personIds = [session.openedById, session.closedById].filter(
 			(id): id is string => Boolean(id),
 		);
-		const [people, orderMetrics, movements, reconciliations, configured] =
-			await Promise.all([
-				db
-					.select({ id: users.id, name: users.name, email: users.email })
-					.from(users)
-					.where(inArray(users.id, personIds)),
-				db
-					.select({
-						orderCount: count(),
-						orderTotal: sum(orders.total),
-					})
-					.from(orders)
-					.where(eq(orders.registerSessionId, session.id)),
-				sessionMovements(session.id),
-				db
-					.select()
-					.from(posRegisterReconciliations)
-					.where(eq(posRegisterReconciliations.sessionId, session.id)),
-				configuredRegisterMethods(
-					branch.parentRestaurantId ?? branch.id,
-					branch.id,
-				),
-			]);
+		const people = await db
+			.select({ id: users.id, name: users.name, email: users.email })
+			.from(users)
+			.where(inArray(users.id, personIds));
+		const orderMetrics = await db
+			.select({
+				orderCount: count(),
+				orderTotal: sum(orders.total),
+			})
+			.from(orders)
+			.where(eq(orders.registerSessionId, session.id));
+		const movements = await sessionMovements(session.id);
+		const reconciliations = await db
+			.select()
+			.from(posRegisterReconciliations)
+			.where(eq(posRegisterReconciliations.sessionId, session.id));
+		const configured = await configuredRegisterMethods(
+			branch.parentRestaurantId ?? branch.id,
+			branch.id,
+		);
 		const live = registerReconciliation(
 			session.openingFloat,
 			movements,
@@ -3127,6 +3310,8 @@ export const listKitchenOrders = procedure
 				id: branch.id,
 				name: branch.name,
 				slug: branch.slug,
+				timeZone: business.timeZone,
+				timeFormat: business.timeFormat,
 			},
 			branches: branches.map((candidate) => ({
 				id: candidate.id,
@@ -3161,17 +3346,32 @@ export const updateKitchenStatus = procedure
 				notInArray(orders.status, ['held', 'settling', 'served', 'cancelled']),
 			),
 		});
-		if (!order) throw new Error('Kitchen order not found');
+		if (!order)
+			throw new ORPCError('NOT_FOUND', { message: 'Kitchen order not found' });
 		const currentKitchenStatus = order.kitchenStatus;
-		if (!currentKitchenStatus) throw new Error('Kitchen order not found');
-		if (
-			isOrderLocked(order.status, currentKitchenStatus) ||
-			(order.status === 'completed' && currentKitchenStatus === 'done')
-		)
-			throw new Error('A completed kitchen order can only be marked as served');
-		const status = isOrderFulfilled(order.paymentStatus, input.kitchenStatus)
-			? 'completed'
-			: 'open';
+		if (!currentKitchenStatus)
+			throw new ORPCError('NOT_FOUND', { message: 'Kitchen order not found' });
+		if (isOrderLocked(order.status, currentKitchenStatus))
+			throw new ORPCError('CONFLICT', {
+				message: 'Served orders are final and cannot be moved back',
+			});
+		let next: ReturnType<typeof nextCashierKitchenState>;
+		try {
+			next = nextCashierKitchenState({
+				orderStatus: order.status,
+				paymentStatus: order.paymentStatus,
+				kitchenStatus: currentKitchenStatus,
+				nextKitchenStatus: input.kitchenStatus,
+			});
+		} catch (cause) {
+			throw new ORPCError('CONFLICT', {
+				message:
+					cause instanceof Error
+						? cause.message
+						: 'Order cannot move to that kitchen stage',
+			});
+		}
+		const { status } = next;
 		const updated = await db
 			.update(orders)
 			.set({
@@ -3237,13 +3437,22 @@ export const serveOrder = procedure
 				eq(orders.restaurantId, branch.id),
 			),
 		});
-		if (!order) throw new Error('Order not found');
-		const next = nextOrderWorkflowState({
-			action: 'mark_served',
-			orderStatus: order.status,
-			paymentStatus: order.paymentStatus,
-			kitchenStatus: order.kitchenStatus,
-		});
+		if (!order)
+			throw new ORPCError('NOT_FOUND', { message: 'Order not found' });
+		let next: ReturnType<typeof nextOrderWorkflowState>;
+		try {
+			next = nextOrderWorkflowState({
+				action: 'mark_served',
+				orderStatus: order.status,
+				paymentStatus: order.paymentStatus,
+				kitchenStatus: order.kitchenStatus,
+			});
+		} catch (cause) {
+			throw new ORPCError('CONFLICT', {
+				message:
+					cause instanceof Error ? cause.message : 'Order cannot be served',
+			});
+		}
 		const updated = await db
 			.update(orders)
 			.set({
@@ -3320,12 +3529,14 @@ async function displayAccess(
 		where: and(
 			eq(displayTokens.tokenHash, await hashDisplayToken(tokenValue)),
 			requiredType ? eq(displayTokens.type, requiredType) : undefined,
-			isNull(displayTokens.revokedAt),
 		),
 	});
-	if (!token) throw new Error('This display link is invalid or revoked');
+	if (!token) throw new Error('This display link is invalid or deleted');
 	const branch = await db.query.restaurants.findFirst({
-		where: eq(restaurants.id, token.restaurantId),
+		where: and(
+			eq(restaurants.id, token.restaurantId),
+			isNull(restaurants.disabledAt),
+		),
 	});
 	if (!branch) throw new Error('This display is no longer available');
 	const business = branch.parentRestaurantId
@@ -3336,6 +3547,89 @@ async function displayAccess(
 	if (!business) throw new Error('This display is no longer available');
 	return { token, branch, business };
 }
+
+function displayRequestIp(headers: Headers) {
+	return (
+		headers.get('cf-connecting-ip') ??
+		headers.get('x-forwarded-for')?.split(',')[0]?.trim() ??
+		'local'
+	);
+}
+
+const displayPasswordSchema = z
+	.string()
+	.min(8, 'Display passwords must contain 8 to 32 characters')
+	.max(32, 'Display passwords must contain 8 to 32 characters')
+	.refine(
+		(password) =>
+			Array.from(password).every((character) => {
+				const code = character.codePointAt(0) ?? 0;
+				return code >= 32 && code !== 127;
+			}),
+		'Display passwords cannot contain control characters',
+	);
+
+export const displayLogin = procedure
+	.input(
+		z.object({
+			token: z.string().min(32).max(160),
+			password: displayPasswordSchema,
+		}),
+	)
+	.handler(async ({ context, input }) => {
+		const displayToken = await db.query.displayTokens.findFirst({
+			where: eq(displayTokens.tokenHash, await hashDisplayToken(input.token)),
+		});
+		if (!displayToken?.passwordHash)
+			throw new ORPCError('UNAUTHORIZED', {
+				message: 'Invalid display link or password',
+			});
+		const ipHash = await keyedHash(displayRequestIp(context.headers));
+		const cutoff = new Date(Date.now() - 15 * 60 * 1_000);
+		await db
+			.delete(displayLoginAttempts)
+			.where(lt(displayLoginAttempts.attemptedAt, cutoff));
+		const recent = await db
+			.select({ value: count() })
+			.from(displayLoginAttempts)
+			.where(
+				and(
+					eq(displayLoginAttempts.displayTokenId, displayToken.id),
+					eq(displayLoginAttempts.ipHash, ipHash),
+				),
+			);
+		if ((recent[0]?.value ?? 0) >= 5)
+			throw new ORPCError('FORBIDDEN', {
+				message: 'Too many attempts. Try again in 15 minutes',
+			});
+		if (
+			!(await verifyDisplayPassword(
+				input.password,
+				displayToken.passwordHash,
+				displayEncryptionSecret(),
+			))
+		) {
+			await db.insert(displayLoginAttempts).values({
+				id: ulid(),
+				displayTokenId: displayToken.id,
+				ipHash,
+				attemptedAt: new Date(),
+			});
+			throw new ORPCError('UNAUTHORIZED', {
+				message: 'Invalid display link or password',
+			});
+		}
+		await db
+			.delete(displayLoginAttempts)
+			.where(
+				and(
+					eq(displayLoginAttempts.displayTokenId, displayToken.id),
+					eq(displayLoginAttempts.ipHash, ipHash),
+				),
+			);
+		await createDisplaySession(context, displayToken.id);
+		return { authenticated: true as const };
+	});
 
 export const createDisplayLink = procedure
 	.input(
@@ -3353,6 +3647,7 @@ export const createDisplayLink = procedure
 		);
 		try {
 			const token = createDisplayToken();
+			const password = createDisplayPassword(12);
 			const row = {
 				id: ulid(),
 				restaurantId: branch.id,
@@ -3365,6 +3660,15 @@ export const createDisplayLink = procedure
 					token,
 					displayEncryptionSecret(),
 				),
+				passwordHash: await hashDisplayPassword(
+					password,
+					displayEncryptionSecret(),
+				),
+				passwordCiphertext: await encryptDisplayPassword(
+					password,
+					displayEncryptionSecret(),
+				),
+				passwordUpdatedAt: new Date(),
 			};
 			await db.insert(displayTokens).values(row);
 			await writeAuditLogBestEffort({
@@ -3384,6 +3688,7 @@ export const createDisplayLink = procedure
 			return {
 				id: row.id,
 				token,
+				password,
 				name: row.name,
 				branchId: branch.id,
 				branchName: branch.name,
@@ -3397,8 +3702,7 @@ export const createDisplayLink = procedure
 				cause,
 			});
 			throw new ORPCError('INTERNAL_SERVER_ERROR', {
-				message:
-					'Unable to save the display link. Check that the latest database migrations are applied.',
+				message: 'Unable to save the display link.',
 			});
 		}
 	});
@@ -3418,56 +3722,130 @@ export const listDisplayLinks = procedure
 				type: displayTokens.type,
 				tokenPrefix: displayTokens.tokenPrefix,
 				tokenCiphertext: displayTokens.tokenCiphertext,
+				passwordHash: displayTokens.passwordHash,
+				passwordCiphertext: displayTokens.passwordCiphertext,
 				restaurantId: displayTokens.restaurantId,
 				branchName: restaurants.name,
 				createdAt: displayTokens.createdAt,
-				revokedAt: displayTokens.revokedAt,
 			})
 			.from(displayTokens)
 			.innerJoin(restaurants, eq(restaurants.id, displayTokens.restaurantId))
 			.where(eq(displayTokens.restaurantId, branch.id))
 			.orderBy(desc(displayTokens.createdAt));
 		return Promise.all(
-			rows.map(async ({ tokenCiphertext, ...row }) => {
-				if (!tokenCiphertext) return { ...row, token: null };
-				try {
-					return {
-						...row,
-						token: await decryptDisplayToken(
-							tokenCiphertext,
-							displayEncryptionSecret(),
-						),
-					};
-				} catch {
-					return { ...row, token: null };
-				}
-			}),
+			rows.map(
+				async ({
+					tokenCiphertext,
+					passwordHash,
+					passwordCiphertext,
+					...row
+				}) => {
+					let token: string | null = null;
+					let password: string | null = null;
+					try {
+						if (tokenCiphertext)
+							token = await decryptDisplayToken(
+								tokenCiphertext,
+								displayEncryptionSecret(),
+							);
+					} catch {}
+					try {
+						if (passwordCiphertext)
+							password = await decryptDisplayPassword(
+								passwordCiphertext,
+								displayEncryptionSecret(),
+							);
+					} catch {}
+					if (!passwordHash) {
+						password = createDisplayPassword(12);
+						await db
+							.update(displayTokens)
+							.set({
+								passwordHash: await hashDisplayPassword(
+									password,
+									displayEncryptionSecret(),
+								),
+								passwordCiphertext: await encryptDisplayPassword(
+									password,
+									displayEncryptionSecret(),
+								),
+								passwordUpdatedAt: new Date(),
+							})
+							.where(eq(displayTokens.id, row.id));
+					}
+					return { ...row, token, password };
+				},
+			),
 		);
 	});
 
-export const revokeDisplayLink = procedure
+export const updateDisplayPassword = procedure
+	.input(z.object({ id: z.string().min(1), password: displayPasswordSchema }))
+	.handler(async ({ context, input }) => {
+		const workspace = await requirePermission(context.headers, 'settings');
+		const row = await db.query.displayTokens.findFirst({
+			where: and(
+				eq(displayTokens.id, input.id),
+				inArray(
+					displayTokens.restaurantId,
+					workspace.branches.map((branch) => branch.id),
+				),
+			),
+		});
+		if (!row) throw new Error('Display link not found');
+		await db
+			.update(displayTokens)
+			.set({
+				passwordHash: await hashDisplayPassword(
+					input.password,
+					displayEncryptionSecret(),
+				),
+				passwordCiphertext: await encryptDisplayPassword(
+					input.password,
+					displayEncryptionSecret(),
+				),
+				passwordUpdatedAt: new Date(),
+			})
+			.where(eq(displayTokens.id, row.id));
+		await db
+			.delete(displaySessions)
+			.where(eq(displaySessions.displayTokenId, row.id));
+		await db
+			.delete(displayLoginAttempts)
+			.where(eq(displayLoginAttempts.displayTokenId, row.id));
+		await writeAuditLogBestEffort({
+			restaurantId: workspace.business.id,
+			branchId: row.restaurantId,
+			actorUserId: workspace.user.id,
+			actorType: 'staff',
+			action: 'display_link.password_changed',
+			entityType: 'display_link',
+			entityId: row.id,
+			headers: context.headers,
+		});
+		return { id: row.id };
+	});
+
+export const deleteDisplayLink = procedure
 	.input(z.object({ id: z.string().min(1) }))
 	.handler(async ({ context, input }) => {
 		const workspace = await requirePermission(context.headers, 'settings');
 		const result = await db
-			.update(displayTokens)
-			.set({ revokedAt: new Date() })
+			.delete(displayTokens)
 			.where(
 				and(
 					eq(displayTokens.id, input.id),
-					isNull(displayTokens.revokedAt),
 					eq(displayTokens.restaurantId, workspace.activeBranch.id),
 				),
 			)
 			.returning({ id: displayTokens.id });
-		if (!result[0])
-			throw new Error('Display link not found or already revoked');
+		if (!result[0]) throw new Error('Display link not found');
 		await writeAuditLogBestEffort({
 			restaurantId: workspace.business.id,
 			branchId: workspace.activeBranch.id,
 			actorUserId: workspace.user.id,
 			actorType: 'staff',
-			action: 'display_link.revoked',
+			action: 'display_link.deleted',
 			entityType: 'display_link',
 			entityId: result[0].id,
 			headers: context.headers,
@@ -3475,36 +3853,50 @@ export const revokeDisplayLink = procedure
 		return result[0];
 	});
 
-export const revokeAllDisplayLinks = procedure.handler(async ({ context }) => {
+export const deleteAllDisplayLinks = procedure.handler(async ({ context }) => {
 	const workspace = await requirePermission(context.headers, 'settings');
 	const result = await db
-		.update(displayTokens)
-		.set({ revokedAt: new Date() })
-		.where(
-			and(
-				isNull(displayTokens.revokedAt),
-				eq(displayTokens.restaurantId, workspace.activeBranch.id),
-			),
-		)
+		.delete(displayTokens)
+		.where(eq(displayTokens.restaurantId, workspace.activeBranch.id))
 		.returning({ id: displayTokens.id });
 	await writeAuditLogBestEffort({
 		restaurantId: workspace.business.id,
 		branchId: workspace.activeBranch.id,
 		actorUserId: workspace.user.id,
 		actorType: 'staff',
-		action: 'display_link.revoked_all',
+		action: 'display_link.deleted_all',
 		entityType: 'display_link',
 		entityId: workspace.activeBranch.id,
-		metadata: { revokedCount: result.length },
+		metadata: { deletedCount: result.length },
 		headers: context.headers,
 	});
-	return { revoked: result.length };
+	return { deleted: result.length };
 });
 
 export const displayData = procedure
 	.input(z.object({ token: z.string().min(32).max(160) }))
-	.handler(async ({ input }) => {
+	.handler(async ({ context, input }) => {
 		const { token, branch, business } = await displayAccess(input.token);
+		await requireDisplaySession(context, token.id);
+		const branchCountRows = await db
+			.select({ value: count() })
+			.from(restaurants)
+			.where(
+				and(
+					isNull(restaurants.disabledAt),
+					or(
+						eq(restaurants.id, business.id),
+						eq(restaurants.parentRestaurantId, business.id),
+					),
+				),
+			);
+		const branchPresentation = {
+			id: branch.id,
+			name: branch.name,
+			timeZone: business.timeZone,
+			timeFormat: business.timeFormat,
+			showBranchName: (branchCountRows[0]?.value ?? 0) > 1,
+		};
 		if (token.type === 'kitchen')
 			return {
 				type: 'kitchen' as const,
@@ -3512,7 +3904,7 @@ export const displayData = procedure
 					name: business.name,
 					logoUrl: business.logoUrl,
 				},
-				branch: { id: branch.id, name: branch.name },
+				branch: branchPresentation,
 				orders: await kitchenOrdersForBranch(branch),
 				refreshedAt: new Date(),
 			};
@@ -3546,7 +3938,7 @@ export const displayData = procedure
 				name: business.name,
 				logoUrl: business.logoUrl,
 			},
-			branch: { name: branch.name },
+			branch: branchPresentation,
 			preparing: rows.filter((order) => order.kitchenStatus !== 'done'),
 			ready: rows.filter((order) => order.kitchenStatus === 'done'),
 			refreshedAt: new Date(),
@@ -3566,6 +3958,7 @@ export const updateDisplayKitchenStatus = procedure
 			input.token,
 			'kitchen',
 		);
+		await requireDisplaySession(context, token.id);
 		const order = await db.query.orders.findFirst({
 			where: and(
 				eq(orders.id, input.orderId),
@@ -3630,8 +4023,8 @@ export const updateDisplayKitchenStatus = procedure
 export const customerOrderDisplay = displayData;
 export const createCustomerDisplayToken = createDisplayLink;
 export const listCustomerDisplayTokens = listDisplayLinks;
-export const revokeCustomerDisplayToken = revokeDisplayLink;
-export const revokeAllCustomerDisplayTokens = revokeAllDisplayLinks;
+export const deleteCustomerDisplayToken = deleteDisplayLink;
+export const deleteAllCustomerDisplayTokens = deleteAllDisplayLinks;
 
 const orderListInput = z.object({
 	cursor: z.string().min(1).optional(),
@@ -3803,14 +4196,23 @@ export const updateOrderStatus = procedure
 				message:
 					'This order must be confirmed and its inventory committed before it can be sent to the kitchen',
 			});
-		const { status, kitchenStatus: nextKitchenStatus } = nextOrderWorkflowState(
-			{
+		let next: ReturnType<typeof nextOrderWorkflowState>;
+		try {
+			next = nextOrderWorkflowState({
 				action: input.action,
 				orderStatus: order.status,
 				paymentStatus: order.paymentStatus,
 				kitchenStatus: order.kitchenStatus,
-			},
-		);
+			});
+		} catch (cause) {
+			throw new ORPCError('CONFLICT', {
+				message:
+					cause instanceof Error
+						? cause.message
+						: 'Order cannot move to that stage',
+			});
+		}
+		const { status, kitchenStatus: nextKitchenStatus } = next;
 		const updated = await db
 			.update(orders)
 			.set({
@@ -4093,17 +4495,15 @@ export const refundOrder = procedure
 		let refundAmount: number;
 		let refundDestination = input.destination;
 		if (input.items.length) {
-			const [lines, priorItemRefunds] = await Promise.all([
-				db
-					.select()
-					.from(orderLines)
-					.where(eq(orderLines.orderId, order.id))
-					.orderBy(asc(orderLines.id)),
-				db
-					.select()
-					.from(orderLineRefunds)
-					.where(eq(orderLineRefunds.orderId, order.id)),
-			]);
+			const lines = await db
+				.select()
+				.from(orderLines)
+				.where(eq(orderLines.orderId, order.id))
+				.orderBy(asc(orderLines.id));
+			const priorItemRefunds = await db
+				.select()
+				.from(orderLineRefunds)
+				.where(eq(orderLineRefunds.orderId, order.id));
 			const requested = new Map(
 				input.items.map((item) => [item.lineId, item.quantity]),
 			);
@@ -4177,44 +4577,40 @@ export const refundOrder = procedure
 			refundDestination === 'customer_credit'
 				? refundCreditCustomerId(order.customerId, input.customerId)
 				: order.customerId;
-		const [payments, transaction, priorTaxRefund, customer] = await Promise.all(
-			[
-				db
-					.select()
-					.from(orderPayments)
-					.where(
-						and(
-							eq(orderPayments.orderId, order.id),
-							eq(orderPayments.kind, 'payment'),
-						),
-					)
-					.orderBy(asc(orderPayments.createdAt), asc(orderPayments.id)),
-				db.query.ledgerTransactions.findFirst({
-					where: eq(ledgerTransactions.orderId, order.id),
-				}),
-				db
-					.select({ value: sum(ledgerEntries.debit) })
-					.from(ledgerEntries)
-					.innerJoin(
-						ledgerTransactions,
-						eq(ledgerTransactions.id, ledgerEntries.transactionId),
-					)
-					.where(
-						and(
-							eq(ledgerTransactions.orderId, order.id),
-							eq(ledgerEntries.accountCode, 'TAX_PAYABLE'),
-						),
+		const payments = await db
+			.select()
+			.from(orderPayments)
+			.where(
+				and(
+					eq(orderPayments.orderId, order.id),
+					eq(orderPayments.kind, 'payment'),
+				),
+			)
+			.orderBy(asc(orderPayments.createdAt), asc(orderPayments.id));
+		const transaction = await db.query.ledgerTransactions.findFirst({
+			where: eq(ledgerTransactions.orderId, order.id),
+		});
+		const priorTaxRefund = await db
+			.select({ value: sum(ledgerEntries.debit) })
+			.from(ledgerEntries)
+			.innerJoin(
+				ledgerTransactions,
+				eq(ledgerTransactions.id, ledgerEntries.transactionId),
+			)
+			.where(
+				and(
+					eq(ledgerTransactions.orderId, order.id),
+					eq(ledgerEntries.accountCode, 'TAX_PAYABLE'),
+				),
+			);
+		const customer = refundCustomerId
+			? await db.query.customers.findFirst({
+					where: and(
+						eq(customers.id, refundCustomerId),
+						eq(customers.restaurantId, workspace.business.id),
 					),
-				refundCustomerId
-					? db.query.customers.findFirst({
-							where: and(
-								eq(customers.id, refundCustomerId),
-								eq(customers.restaurantId, workspace.business.id),
-							),
-						})
-					: null,
-			],
-		);
+				})
+			: null;
 		if (refundCustomerId && !customer)
 			throw new Error('The selected customer could not be found');
 		if (refundAmount > 0 && !payments.length)
@@ -4746,18 +5142,16 @@ export const listDiningSetup = procedure
 			'settings',
 			input.branchId,
 		);
-		const [floors, tables] = await Promise.all([
-			db
-				.select()
-				.from(diningFloors)
-				.where(eq(diningFloors.restaurantId, branch.id))
-				.orderBy(asc(diningFloors.sortOrder), asc(diningFloors.name)),
-			db
-				.select()
-				.from(diningTables)
-				.where(eq(diningTables.restaurantId, branch.id))
-				.orderBy(asc(diningTables.sortOrder), asc(diningTables.name)),
-		]);
+		const floors = await db
+			.select()
+			.from(diningFloors)
+			.where(eq(diningFloors.restaurantId, branch.id))
+			.orderBy(asc(diningFloors.sortOrder), asc(diningFloors.name));
+		const tables = await db
+			.select()
+			.from(diningTables)
+			.where(eq(diningTables.restaurantId, branch.id))
+			.orderBy(asc(diningTables.sortOrder), asc(diningTables.name));
 		return {
 			branch: { id: branch.id, name: branch.name },
 			floors,
@@ -4770,6 +5164,10 @@ export const posRouter = {
 	unlockOrSwitchPosSession,
 	bootstrap,
 	searchCustomers,
+	createCustomer,
+	updateCustomer,
+	deleteCustomer,
+	setCustomerStatus,
 	validateDiscount,
 	openRegister,
 	registerSummary,
@@ -4785,16 +5183,18 @@ export const posRouter = {
 	listKitchenOrders,
 	updateKitchenStatus,
 	serveOrder,
+	displayLogin,
 	createDisplayLink,
 	listDisplayLinks,
-	revokeDisplayLink,
-	revokeAllDisplayLinks,
+	updateDisplayPassword,
+	deleteDisplayLink,
+	deleteAllDisplayLinks,
 	displayData,
 	updateDisplayKitchenStatus,
 	createCustomerDisplayToken,
 	listCustomerDisplayTokens,
-	revokeCustomerDisplayToken,
-	revokeAllCustomerDisplayTokens,
+	deleteCustomerDisplayToken,
+	deleteAllCustomerDisplayTokens,
 	customerOrderDisplay,
 	listOrders,
 	getAdminOrder,

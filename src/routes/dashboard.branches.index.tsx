@@ -166,6 +166,9 @@ function BranchesPage() {
 											{branch.isPrimary && (
 												<StatusBadge tone="info">{m.primary()}</StatusBadge>
 											)}
+											{branch.disabledAt && (
+												<StatusBadge tone="accent">{m.disabled()}</StatusBadge>
+											)}
 										</div>
 										<p className="mt-1 text-xs font-semibold text-muted">
 											{branch.trackInventory

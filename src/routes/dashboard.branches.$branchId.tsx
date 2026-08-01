@@ -1,6 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, Link, useRouter } from '@tanstack/react-router';
-import { ArrowLeft, Building2, MapPin, Star } from 'lucide-react';
+import {
+	ArrowLeft,
+	Building2,
+	CirclePause,
+	History,
+	MapPin,
+	Play,
+	Star,
+	Trash2,
+} from 'lucide-react';
 import { useState } from 'react';
 import {
 	Card,
@@ -15,6 +24,7 @@ import {
 	submitFormAndFocusFirstError,
 	useAppForm,
 } from '#/components/admin/app-form';
+import { DeleteConfirmDialog } from '#/components/admin/delete-confirm-dialog';
 import { errorMessage } from '#/lib/errors';
 import { notifySuccess } from '#/lib/feedback';
 import { orpc } from '#/orpc/client';
@@ -31,6 +41,12 @@ function EditBranchPage() {
 	const router = useRouter();
 	const query = useQuery(orpc.admin.restaurantSettings.queryOptions());
 	const primary = useMutation(orpc.admin.setPrimaryBranch.mutationOptions());
+	const disable = useMutation(orpc.admin.disableBranch.mutationOptions());
+	const enable = useMutation(orpc.admin.enableBranch.mutationOptions());
+	const remove = useMutation(orpc.admin.deleteBranch.mutationOptions());
+	const [confirmDisable, setConfirmDisable] = useState(false);
+	const [confirmDelete, setConfirmDelete] = useState(false);
+	const [actionError, setActionError] = useState<string | null>(null);
 	const [feedback, setFeedback] = useState<{
 		kind: 'success' | 'error';
 		message: string;
@@ -44,7 +60,7 @@ function EditBranchPage() {
 				description={query.error.message}
 			/>
 		);
-	const branch = query.data.branches.find(
+	const branch = query.data.managedBranches.find(
 		(candidate) => candidate.id === branchId,
 	);
 	if (!branch)
@@ -64,6 +80,7 @@ function EditBranchPage() {
 		});
 		await router.invalidate();
 	};
+	const isManagedBranch = branch.parentRestaurantId !== null;
 	return (
 		<>
 			<PageHeader
@@ -72,31 +89,33 @@ function EditBranchPage() {
 				description={m.branch_workspace_description()}
 				action={
 					<div className="flex flex-wrap gap-2">
-						{!branch.isPrimary && (
-							<button
-								type="button"
-								disabled={primary.isPending}
-								onClick={async () => {
-									setFeedback(null);
-									try {
-										await primary.mutateAsync({ id: branch.id });
-										await refresh();
-										setFeedback({
-											kind: 'success',
-											message: m.branch_saved(),
-										});
-									} catch (cause) {
-										setFeedback({
-											kind: 'error',
-											message: errorMessage(cause, m.unable_save_branch()),
-										});
-									}
-								}}
-								className="inline-flex h-10 items-center gap-2 rounded-lg border bg-white px-4 text-sm font-bold text-neutral-600"
-							>
-								<Star size={15} /> {m.make_primary()}
-							</button>
-						)}
+						{query.data.canManageAllBranches &&
+							!branch.disabledAt &&
+							!branch.isPrimary && (
+								<button
+									type="button"
+									disabled={primary.isPending}
+									onClick={async () => {
+										setFeedback(null);
+										try {
+											await primary.mutateAsync({ id: branch.id });
+											await refresh();
+											setFeedback({
+												kind: 'success',
+												message: m.branch_saved(),
+											});
+										} catch (cause) {
+											setFeedback({
+												kind: 'error',
+												message: errorMessage(cause, m.unable_save_branch()),
+											});
+										}
+									}}
+									className="inline-flex h-10 items-center gap-2 rounded-lg border bg-white px-4 text-sm font-bold text-neutral-600"
+								>
+									<Star size={15} /> {m.make_primary()}
+								</button>
+							)}
 						<Link
 							to="/dashboard/branches"
 							className="inline-flex h-10 items-center gap-2 rounded-lg border bg-white px-4 text-sm font-bold text-neutral-600"
@@ -107,22 +126,177 @@ function EditBranchPage() {
 				}
 			/>
 			{feedback && <Feedback {...feedback} />}
-			<BranchDetailsForm
-				key={`${branch.id}-${branch.updatedAt.getTime()}`}
-				branch={branch}
-				onSaved={async () => {
-					await refresh();
-					setFeedback({ kind: 'success', message: m.branch_saved() });
+			{branch.disabledAt ? (
+				<Card>
+					<CardHeader
+						title={m.branch_disabled()}
+						description={m.branch_disabled_description()}
+						action={
+							query.data.canManageAllBranches ? (
+								<button
+									type="button"
+									disabled={enable.isPending}
+									className="ui-button ui-button--primary"
+									onClick={async () => {
+										setActionError(null);
+										setFeedback(null);
+										try {
+											await enable.mutateAsync({ id: branch.id });
+											await refresh();
+											setFeedback({
+												kind: 'success',
+												message: m.branch_enabled(),
+											});
+										} catch (cause) {
+											setFeedback({
+												kind: 'error',
+												message: errorMessage(
+													cause,
+													m.unable_update_branch_status(),
+												),
+											});
+										}
+									}}
+								>
+									<Play size={16} /> {m.enable_branch()}
+								</button>
+							) : undefined
+						}
+					/>
+					<div className="flex flex-wrap items-center justify-between gap-3 border-t p-4 text-sm text-muted">
+						<p>{m.branch_financial_history_hint()}</p>
+						<Link
+							to="/dashboard/reports"
+							search={{ scope: branch.id }}
+							className="ui-button ui-button--secondary"
+						>
+							<History size={16} /> {m.financial_history()}
+						</Link>
+					</div>
+				</Card>
+			) : (
+				<>
+					<BranchDetailsForm
+						key={`${branch.id}-${branch.updatedAt.getTime()}`}
+						branch={branch}
+						onSaved={async () => {
+							await refresh();
+							setFeedback({ kind: 'success', message: m.branch_saved() });
+						}}
+					/>
+					<OpeningHoursSection
+						branches={query.data.branches}
+						useSharedOpeningHours={query.data.restaurant.useSharedOpeningHours}
+						timeFormat={query.data.restaurant.timeFormat}
+						fixedBranchId={branch.id}
+					/>
+					<DiningSetupSection
+						branches={query.data.branches}
+						fixedBranchId={branch.id}
+					/>
+				</>
+			)}
+			{isManagedBranch && query.data.canManageAllBranches && (
+				<Card className="mt-6 border-primary/30">
+					<CardHeader
+						title={branch.disabledAt ? m.delete_branch() : m.disable_branch()}
+						description={
+							branch.disabledAt
+								? m.delete_branch_description()
+								: m.disable_branch_description()
+						}
+						action={
+							<div className="flex flex-wrap gap-2">
+								{!branch.disabledAt && (
+									<button
+										type="button"
+										className="ui-button ui-button--secondary"
+										onClick={() => {
+											setActionError(null);
+											setConfirmDisable(true);
+										}}
+									>
+										<CirclePause size={16} /> {m.disable_branch()}
+									</button>
+								)}
+								<button
+									type="button"
+									disabled={branch.isPrimary}
+									title={
+										branch.isPrimary
+											? m.primary_branch_delete_hint()
+											: undefined
+									}
+									className="ui-button ui-button--danger"
+									onClick={() => {
+										setActionError(null);
+										setConfirmDelete(true);
+									}}
+								>
+									<Trash2 size={16} /> {m.delete_branch()}
+								</button>
+							</div>
+						}
+					/>
+					{branch.isPrimary && (
+						<p className="border-t p-4 text-sm font-semibold text-muted">
+							{m.primary_branch_delete_hint()}
+						</p>
+					)}
+				</Card>
+			)}
+			<DeleteConfirmDialog
+				open={confirmDisable}
+				entityName={branch.name}
+				title={m.disable_branch()}
+				description={m.disable_branch_description()}
+				pending={disable.isPending}
+				error={actionError ?? undefined}
+				confirmLabel={m.disable_branch()}
+				pendingLabel={m.please_wait()}
+				icon={<CirclePause size={18} />}
+				onCancel={() => setConfirmDisable(false)}
+				onConfirm={async () => {
+					setActionError(null);
+					try {
+						await disable.mutateAsync({ id: branch.id });
+						setConfirmDisable(false);
+						await refresh();
+						setFeedback({
+							kind: 'success',
+							message: m.branch_disabled_success(),
+						});
+					} catch (cause) {
+						setActionError(
+							errorMessage(cause, m.unable_update_branch_status()),
+						);
+					}
 				}}
 			/>
-			<OpeningHoursSection
-				branches={query.data.branches}
-				useSharedOpeningHours={query.data.restaurant.useSharedOpeningHours}
-				fixedBranchId={branch.id}
-			/>
-			<DiningSetupSection
-				branches={query.data.branches}
-				fixedBranchId={branch.id}
+			<DeleteConfirmDialog
+				open={confirmDelete}
+				entityName={branch.name}
+				title={m.delete_branch()}
+				description={m.delete_branch_description()}
+				pending={remove.isPending}
+				error={actionError ?? undefined}
+				confirmLabel={m.delete_permanently()}
+				pendingLabel={m.deleting()}
+				onCancel={() => setConfirmDelete(false)}
+				onConfirm={async () => {
+					setActionError(null);
+					try {
+						await remove.mutateAsync({ id: branch.id });
+						await client.invalidateQueries({
+							queryKey: orpc.admin.listBranches.key(),
+						});
+						await router.invalidate();
+						notifySuccess(m.branch_deleted());
+						await router.navigate({ to: '/dashboard/branches' });
+					} catch (cause) {
+						setActionError(errorMessage(cause, m.unable_delete_branch()));
+					}
+				}}
 			/>
 		</>
 	);

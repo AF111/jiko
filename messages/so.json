@@ -203,12 +203,16 @@
   "unable_save_category": "Qaybta lama kaydin karo.",
   "category_name_required": "Magaca qaybta waa waajib.",
   "customer_details": "Faahfaahinta macmiilka",
-  "customer_details_hint": "Magaca oo keliya ayaa waajib ah.",
+  "customer_details_hint": "Ku dar magac iyo ugu yaraan telefoon ama iimayl. Telefoonka ayaa ah aqoonsiga la doorbido.",
   "full_name": "Magaca oo buuxa",
   "notes": "Qoraallo",
   "notes_placeholder": "Doorbid, xasaasiyad, ama macluumaad kale…",
   "customer_name_required": "Magaca macmiilka waa waajib.",
   "valid_email_required": "Geli iimayl sax ah.",
+  "customer_contact_required": "Geli lambar telefoon ama iimayl.",
+  "sort_by": "Kala saar",
+  "latest_edited": "Wax-ka-beddelkii ugu dambeeyay",
+  "name_a_z": "Magaca A–Z",
   "unable_save_customer": "Macmiilka lama kaydin karo.",
   "customer_directory": "Liiska macaamiisha",
   "customer_directory_description": "Hal meel ku hay xiriirka iyo qoraallada macaamiisha.",
@@ -223,6 +227,15 @@
   "customer_saved": "Macmiilka waa la kaydiyay",
   "customer_created": "Macmiilka waa la sameeyay",
   "customer_deleted": "Macmiilka waa la tirtiray",
+  "edit_customer": "Wax ka beddel macmiilka",
+  "ban_customer": "Xannib macmiilka",
+  "unban_customer": "Ka qaad xannibaadda",
+  "banned_customer": "La xannibay",
+  "customer_banned": "Macmiilka waa la xannibay",
+  "customer_unbanned": "Xannibaadda macmiilka waa laga qaaday",
+  "ban_customer_description": "Macaamiisha la xannibay laguma lifaaqi karo dalab cusub, mana dalban karaan onlayn.",
+  "delete_customer_blocked_orders": "Macmiil leh dalab sugaya ama dalab hore lama tirtiri karo. Halkii, xannib macmiilka.",
+  "cashier_delete_customer_hint": "Khasnajigu wuxuu tirtiri karaa oo keliya macaamiisha uu sameeyay, waana ka hor inta aysan dalab yeelan.",
   "delete_customer": "Tirtir macmiilka",
   "delete_customer_description": "Si joogto ah u tirtir xogta macmiilkan.",
   "customer_balance_updated": "Haraaga macmiilka waa la cusboonaysiiyay",
@@ -291,6 +304,22 @@
   "new_branch": "Laan cusub",
   "save_branch": "Kaydi laanta",
   "branch_name": "Magaca laanta",
+  "branch_disabled": "Laanta waa la joojiyay",
+  "branch_disabled_description": "Laantan waa la xayiray. Dukaanka, POS-ka, xiriiriyeyaasha shaashadda, iyo hawlaha maamulka ma geli karaan.",
+  "branch_financial_history_hint": "Warbixinnadii hore iyo kharashaadku waxay ahaanayaan taariikh maaliyadeed oo akhris-keliya.",
+  "branch_enabled": "Laanta waa la hawlgeliyay.",
+  "branch_disabled_success": "Laanta waa la joojiyay.",
+  "branch_deleted": "Laanta si joogto ah ayaa loo tirtiray.",
+  "enable_branch": "Hawlgeli laanta",
+  "disable_branch": "Jooji laanta",
+  "disable_branch_description": "Xayir laantan oo isla markiiba ka jooji dukaanka, POS-ka, shaashadaha, API-ga, iyo maamulka. Taariikhda maaliyadeed waxay ahaanaysaa akhris-keliya.",
+  "delete_branch": "Tirtir laanta",
+  "delete_branch_description": "Si joogto ah u tirtir laantan, dalabyadeeda, iyo xogteeda maaliyadeed. Alaabta iyo qaybaha la wadaago waa la haynayaa, laantan keliya ayaana laga goynayaa.",
+  "primary_branch_delete_hint": "Dooro laan kale oo asaasi ah ka hor intaadan tan tirtirin.",
+  "unable_update_branch_status": "Lama beddeli karo xaaladda laanta.",
+  "unable_delete_branch": "Laanta lama tirtiri karo.",
+  "financial_history": "Taariikhda maaliyadeed",
+  "read_only_financial_history": "Taariikh maaliyadeed oo akhris-keliya",
   "primary": "Aasaasi",
   "tracks_stock": "Kaydka waa la raacaa",
   "no_stock_tracking": "Kaydka lama raaco",
@@ -601,6 +630,10 @@
   "adjustable_pos_price_hint": "U oggolow khasnajiga inuu POS-ka ka beddelo qiimaha cuntadan.",
   "opening_hours": "Saacadaha furitaanka",
   "opening_hours_hint": "Deji saacadaha laan kastaa furan tahay. Macaamiishuna way arki karaan.",
+  "time_zone": "Aagga waqtiga",
+  "time_format": "Qaabka waqtiga",
+  "twelve_hour": "12 saac",
+  "twenty_four_hour": "24 saac",
   "same_hours_all_branches": "Dhammaan laamaha isku saacado ha isticmaalaan",
   "same_hours_all_branches_hint": "Beddelka saacadaha wadaagga ah wuxuu cusboonaysiiyaa laamaha hadda jira.",
   "closed": "Xiran",
@@ -698,12 +731,14 @@
   "revoked": "La laalay",
   "invalid_display_link": "Shaashaddu ma shaqaynayso",
   "invalid_display_link_hint": "Xidhiidhkani waa khalad, waa la laalay ama mar dambe lama heli karo.",
-  "live": "Toos",
+	"live": "Toos",
+	"connection_lost": "Xidhiidhka ayaa go'ay",
   "updated_just_now": "Hadda la cusboonaysiiyay",
   "waiting_for_orders": "Dalabyo ayaa la sugayaa",
   "waiting_for_orders_hint": "Dalabyada cusub ee jikada si toos ah ayay halkan uga soo muuqan doonaan.",
   "start_cooking": "Bilow karinta",
   "mark_ready": "Calaamadee diyaar",
+  "back_to_cooking": "Ku celi karinta",
   "recall_order": "Dib u yeedh",
   "send_back": "Dib u celi",
   "order_recalled": "Dalabka dib ayaa loogu celiyay karinta.",
@@ -720,7 +755,6 @@
   "orders_will_appear": "Lambarka dalabkaaga halkan ayuu ka soo muuqan doonaa",
   "exit_kitchen": "Ka bax jikada",
   "refreshing": "Waa la cusboonaysiinayaa…",
-  "display_read_only": "Shaashad dadweyne oo akhris-keliya",
   "select_branch": "Dooro laan",
   "choose_work_location": "Dooro goobtaada shaqada",
   "choose_work_location_hint": "Dooro goobta aad hadda la shaqaynayso. Xulashadaadii hore ayaan kuu xusuusan doonnaa marka xigta.",
@@ -963,7 +997,16 @@
   "copy_menu_link": "Nuqul ka samee xidhiidhka liiska",
   "copied": "Waa la nuqulay",
   "menu_qr_public_hint": "QR code-yada liisku waa dadweyne, mana bixiyaan awood maamulka makhaayadda.",
-  "display_link_bearer_warning": "Qof kasta oo haya xidhiidhka shaashadda ama QR code-kiisa wuu furi karaa. Buri xidhiidhada aan la isticmaalin.",
+  "display_link_bearer_warning": "Shaashad kastaa sidoo kale waxay u baahan tahay furaha sirta ah. Beddelidda furaha ama tirtiridda xidhiidhka waxay ka saaraysaa dhammaan shaashadaha ku xiran.",
+  "display_password": "Furaha shaashadda",
+  "display_password_hint": "Geli furaha ee maamulaha maqaayaddu bixiyay.",
+  "display_password_login": "Fur shaashadda",
+  "display_password_changed": "Furaha shaashadda waa la beddelay. Dhammaan fadhiyadii hore waa laga saaray.",
+	"display_password_requirement": "Isticmaal 8 ilaa 32 xaraf.",
+  "change_display_password": "Beddel furaha",
+  "show_password": "Muuji furaha",
+  "hide_password": "Qari furaha",
+  "copy_password": "Nuqul furaha",
   "setup_welcome": "Ku soo dhawoow Jiko",
   "setup_restaurant_description": "Ku bilow xogta aasaasiga ah. Kadib isla markiiba waxaad ku dari kartaa cuntooyinka oo waxaad dhisi kartaa liiskaaga.",
   "restaurant_details_public_description": "Xogtani waxay ka muuqanaysaa bogga dadweynaha ee maqaayaddaada.",
@@ -1355,6 +1398,28 @@
   ,"contact_error": "Farriinta lama diri karo. Fadlan mar kale isku day."
   ,"human_verification": "Xaqiijinta qofka"
   ,"human_verification_required": "Dhammaystir xaqiijinta qofka si aad u sii waddo."
-  ,"human_verification_failed": "Xaqiijinta qofka way fashilantay. Fadlan mar kale isku day.",
-  "pre_launch_login_attempt": "Waan ognahay inaad aad u xiisaynayso inaad tijaabiso barnaamijka ;). Jiko, dhawaan aya la daahfuridoona - Ku soo biir liiska sugitaanka si aad u hesho macluumaad!"
+  ,"human_verification_failed": "Xaqiijinta qofka way fashilantay. Fadlan mar kale isku day."
+  ,"guest_checkout": "Dalabka martida ee miiska"
+  ,"guest_checkout_description": "Dooro Gudaha oo xulo miiskaaga si aad akoon la'aan u dalbato. Qaadasho iyo gaarsiin waxay u baahan yihiin xaqiijinta telefoonka."
+  ,"delete_display_link_confirm": "Ma tirtirtaa xiriirkan shaashadda? Shaashaddu isla markiiba way luminaysaa gelitaanka, xiriirkana lama soo celin karo."
+  ,"deleted": "Waa la tirtiray"
+  ,"delete_all": "Dhammaan tirtir"
+  ,"storefront_colors": "Midabada bogga macaamiisha"
+  ,"storefront_colors_description": "Dooro midabka astaanta iyo midabka xoojinta ee macaamiishu ku arkaan liiskaaga."
+  ,"storefront_brand_color": "Midabka astaanta"
+  ,"storefront_accent_color": "Midabka xoojinta"
+  ,"sales_reconciliation": "Iswaafajinta iibka"
+  ,"sales_reconciliation_description": "Iibka guud marka laga jaro qiimo-dhimista iyo lacag-celinta waa inuu la mid noqdaa lacagta la diiwaangeliyay. Canshuurta ayaa markaas laga saaraa dakhliga saafiga ah."
+  ,"expected_collected": "Lacagta la filayay"
+  ,"recorded_collected": "Lacagta la diiwaangeliyay"
+  ,"sales_reconciliation_mismatch": "Iibka la diiwaangeliyay wuxuu ka duwan yahay lacagta la filayay {amount}. Dib u eeg dalabyada muddadan."
+  ,"payment_records_balanced": "Diiwaannada lacag-bixintu waxay la mid yihiin iibka la ururiyay."
+  ,"payment_reconciliation_mismatch": "Diiwaannada lacag-bixintu waxay kaga duwan yihiin iibka la ururiyay {amount}. Lacag-bixinno ayaa maqnaan kara ama si khaldan loo diiwaangeliyay."
+  ,"branch_item_availability_description": "Shayga u qoondee goobta, ka dibna xakamee in macaamiishu halkaas ka dalban karaan."
+  ,"offer_at_branch": "Ka iibi laantan"
+  ,"offer_at_branch_hint": "Shaygan u qoondee goobtan."
+  ,"branch_stock_status": "Xaaladda kaydka laanta"
+  ,"available_for_ordering": "Waa la dalban karaa"
+  ,"out_of_stock_at_location": "Goobtan kaydku wuu ka dhammaaday"
+  ,"pre_launch_login_attempt": "Waan ognahay inaad aad u xiisaynayso inaad tijaabiso barnaamijka ;). Jiko, dhawaan aya la daahfuridoona - Ku soo biir liiska sugitaanka si aad u hesho macluumaad!"
 }

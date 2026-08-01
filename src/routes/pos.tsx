@@ -14,6 +14,7 @@ import {
 import {
 	Armchair,
 	ArrowLeft,
+	Ban,
 	Banknote,
 	Check,
 	ChefHat,
@@ -27,6 +28,7 @@ import {
 	MapPin,
 	Minus,
 	Pause,
+	Pencil,
 	Plus,
 	Printer,
 	ReceiptText,
@@ -35,6 +37,7 @@ import {
 	ShieldCheck,
 	ShoppingBag,
 	Trash2,
+	UserPlus,
 	UserRound,
 	Utensils,
 	Volume2,
@@ -45,6 +48,8 @@ import { useEffect, useRef, useState } from 'react';
 import { DeleteConfirmDialog } from '#/components/admin/delete-confirm-dialog';
 import { PosOrderNotificationListener } from '#/components/admin/notification-center';
 import { RefundItemSelector } from '#/components/orders/refund-item-selector';
+import { ResponsiveImage } from '#/components/responsive-image';
+import { BlurHashPlaceholder } from '#/components/blurhash-placeholder';
 import {
 	RefundReceiptDialog,
 	type RefundReceiptData,
@@ -56,6 +61,7 @@ import {
 	orderDisplayName,
 	orderReference,
 	posOrderTotals,
+	preferredPosPaymentKey,
 } from '#/lib/business-rules';
 import { type LocalizedText, localizedText } from '#/lib/localized-text';
 import { openingStateAt } from '#/lib/opening-hours';
@@ -391,7 +397,7 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 		setOngoingOrder(null);
 		setOrderType(order.type);
 		setAlias(order.alias ?? '');
-		setCustomer(order.customer);
+		setCustomer(order.customer ? { ...order.customer, hasOrders: true } : null);
 		setFloorId(order.floorId);
 		setTableId(order.tableId);
 		setDiscountCode(order.discountCode ?? '');
@@ -764,11 +770,19 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 								className="group min-h-44 overflow-hidden rounded-3xl border border-black/5 bg-white text-left shadow-lg shadow-secondary/5 transition duration-200 hover:-translate-y-0.5 hover:shadow-xl hover:shadow-secondary/10 active:scale-[.98] disabled:opacity-45"
 							>
 								{item.imageUrl ? (
-									<img
-										src={item.imageUrl}
-										alt=""
-										className="h-28 w-full object-cover"
-									/>
+									<span className="relative block h-28 overflow-hidden bg-neutral-50">
+										<BlurHashPlaceholder
+											hash={item.imageBlurHash}
+											className="absolute inset-0 size-full scale-110 object-cover blur-md"
+										/>
+										<ResponsiveImage
+											src={item.imageUrl}
+											imageSlot="item-card"
+											alt=""
+											loading="lazy"
+											className="relative size-full object-contain p-1"
+										/>
+									</span>
 								) : (
 									<span className="grid h-28 place-items-center bg-gradient-to-br from-orange-50 to-amber-100 text-brand">
 										<Utensils size={25} />
@@ -881,6 +895,7 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 			{showCustomer && (
 				<CustomerDialog
 					branchId={data.branch.id}
+					operatorId={data.operator.id}
 					selectedCustomerId={customer?.id ?? null}
 					onClose={() => setShowCustomer(false)}
 					onClear={() => {
@@ -891,6 +906,7 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 						setCustomer(value);
 						setShowCustomer(false);
 					}}
+					onSelectedCustomerChange={(value) => setCustomer(value)}
 				/>
 			)}
 			{showTablePicker && orderType === 'dine_in' && (
@@ -930,6 +946,15 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 			{payment && (
 				<PaymentDialog
 					methods={data.paymentMethods}
+					preferredPaymentKey={
+						payment.kind === 'order' && ongoingOrder?.id === payment.orderId
+							? preferredPosPaymentKey(
+									data.paymentMethods,
+									ongoingOrder.requestedPaymentProvider,
+									ongoingOrder.pendingPayment?.paymentAccountId,
+								)
+							: null
+					}
 					total={
 						payment.kind === 'cart'
 							? totals.total
@@ -1099,11 +1124,14 @@ function PosHome({
 		return () => window.clearInterval(interval);
 	}, []);
 	const time = now?.toLocaleTimeString([], {
+		timeZone: data.branch.timeZone,
 		hour: '2-digit',
 		minute: '2-digit',
 		second: '2-digit',
+		hour12: data.branch.timeFormat === '12h',
 	});
 	const date = now?.toLocaleDateString([], {
+		timeZone: data.branch.timeZone,
 		weekday: 'long',
 		month: 'long',
 		day: 'numeric',
@@ -1144,8 +1172,9 @@ function PosHome({
 					<section className="overflow-hidden rounded-ui border border-white/30 bg-white/95 shadow-2xl backdrop-blur-xl">
 						<div className="border-b border-neutral-200 px-5 py-6 text-center">
 							{data.business.logoUrl ? (
-								<img
+								<ResponsiveImage
 									src={data.business.logoUrl}
+									imageSlot="logo-medium"
 									alt=""
 									className="mx-auto size-12 rounded-ui border border-neutral-200 bg-white object-contain p-1"
 								/>
@@ -1157,9 +1186,11 @@ function PosHome({
 							<p className="mt-3 truncate text-sm font-black text-neutral-900">
 								{data.business.name}
 							</p>
-							<p className="truncate text-xs font-semibold text-neutral-500">
-								{data.branch.name}
-							</p>
+							{data.branches.length > 1 && (
+								<p className="truncate text-xs font-semibold text-neutral-500">
+									{data.branch.name}
+								</p>
+							)}
 							<p className="mt-4 font-mono text-3xl font-black tabular-nums tracking-tight text-neutral-950">
 								{time ?? '--:--:--'}
 							</p>
@@ -1193,7 +1224,7 @@ function PosHome({
 									<button
 										type="button"
 										onClick={onEnter}
-										className="h-12 w-full rounded-ui bg-brand px-5 text-sm font-black text-white shadow-sm transition hover:bg-brand-dark active:scale-[.99]"
+										className="h-12 w-full rounded-ui bg-brand px-5 text-sm font-black text-white transition hover:bg-brand-dark active:scale-[.99]"
 									>
 										{m.enter_pos()}
 									</button>
@@ -2076,7 +2107,7 @@ function CartPanel({
 								type="button"
 								disabled={pending || !data.register}
 								onClick={onPay}
-								className="inline-flex h-13 items-center justify-center gap-2 rounded-2xl bg-brand px-5 text-sm font-bold text-white shadow-lg shadow-orange-500/20 disabled:opacity-40"
+								className="inline-flex h-13 items-center justify-center gap-2 rounded-2xl bg-brand px-5 text-sm font-bold text-white disabled:opacity-40"
 							>
 								<Banknote size={17} /> {m.pay()} · $
 								{(displayTotals.total / 100).toFixed(2)}
@@ -2110,7 +2141,7 @@ function CartPanel({
 									!cart.length || pending || hasInvalidPrice || !data.register
 								}
 								onClick={onPay}
-								className="inline-flex min-h-13 items-center justify-center gap-2 rounded-2xl bg-brand px-3 text-xs font-bold text-white shadow-lg shadow-orange-500/20 disabled:opacity-40"
+								className="inline-flex min-h-13 items-center justify-center gap-2 rounded-2xl bg-brand px-3 text-xs font-bold text-white disabled:opacity-40"
 							>
 								<Banknote size={16} /> {m.pay()}
 							</button>
@@ -2470,132 +2501,452 @@ function ItemOptionsDialog({
 
 function CustomerDialog({
 	branchId,
+	operatorId,
 	selectedCustomerId,
 	onClose,
 	onClear,
 	onSelect,
+	onSelectedCustomerChange,
 }: {
 	branchId: string;
+	operatorId: string;
 	selectedCustomerId: string | null;
 	onClose: () => void;
 	onClear: () => void;
 	onSelect: (value: PosCustomer) => void;
+	onSelectedCustomerChange: (value: PosCustomer | null) => void;
 }) {
+	const queryClient = useQueryClient();
 	const [search, setSearch] = useState('');
+	const [editingCustomer, setEditingCustomer] = useState<
+		PosCustomer | null | undefined
+	>(undefined);
+	const [draft, setDraft] = useState({
+		name: '',
+		email: '',
+		phone: '',
+		notes: '',
+	});
+	const [formError, setFormError] = useState('');
+	const [confirmDelete, setConfirmDelete] = useState(false);
 	const debouncedSearch = useDebouncedValue(search.trim());
 	const query = useQuery({
 		...orpc.pos.searchCustomers.queryOptions({
 			input: { branchId, search: debouncedSearch },
 		}),
 	});
+	const create = useMutation(orpc.pos.createCustomer.mutationOptions());
+	const update = useMutation(orpc.pos.updateCustomer.mutationOptions());
+	const remove = useMutation(orpc.pos.deleteCustomer.mutationOptions());
+	const setStatus = useMutation(orpc.pos.setCustomerStatus.mutationOptions());
+	const refreshCustomers = () =>
+		queryClient.invalidateQueries({
+			queryKey: orpc.pos.searchCustomers.key(),
+		});
+	const beginCreate = () => {
+		setEditingCustomer(null);
+		setDraft({ name: '', email: '', phone: '', notes: '' });
+		setFormError('');
+		setConfirmDelete(false);
+	};
+	const beginEdit = (customer: PosCustomer) => {
+		setEditingCustomer(customer);
+		setDraft({
+			name: customer.name,
+			email: customer.email,
+			phone: customer.phone,
+			notes: customer.notes,
+		});
+		setFormError('');
+		setConfirmDelete(false);
+	};
+	const editing = editingCustomer !== undefined;
+	const canDelete = Boolean(
+		editingCustomer &&
+			editingCustomer.createdByUserId === operatorId &&
+			!editingCustomer.hasOrders,
+	);
 	return (
-		<Modal title={m.attach_customer()} onClose={onClose} wide>
-			<div className="border-b bg-neutral-50/70 p-5">
-				<p className="mb-3 text-sm text-neutral-500">
-					{m.find_customer_hint()}
-				</p>
-				<label className="relative block rounded-2xl bg-white shadow-sm">
-					<Search
-						size={18}
-						className="absolute left-4 top-1/2 -translate-y-1/2 text-neutral-400"
-					/>
-					<input
-						autoFocus
-						value={search}
-						onChange={(event) => setSearch(event.target.value)}
-						placeholder={m.customer_search()}
-						className="h-14 w-full rounded-2xl border border-neutral-200 bg-transparent pl-12 pr-11 text-sm outline-none focus:border-brand"
-					/>
-					{search !== debouncedSearch || query.isFetching ? (
-						<LoaderCircle
-							size={17}
-							className="absolute right-4 top-[18px] animate-spin text-neutral-400"
-						/>
-					) : null}
-				</label>
-			</div>
-			<div className="max-h-[55vh] overflow-y-auto p-3">
-				<button
-					type="button"
-					onClick={onClear}
-					className={`mb-2 flex w-full items-center gap-3 rounded-2xl p-3 text-left transition ${selectedCustomerId === null ? 'bg-brand/10 ring-1 ring-brand/20' : 'hover:bg-neutral-50'}`}
+		<Modal
+			title={
+				editing
+					? editingCustomer
+						? m.edit_customer()
+						: m.new_customer()
+					: m.attach_customer()
+			}
+			onClose={onClose}
+			wide
+		>
+			{editing ? (
+				<form
+					onSubmit={async (event) => {
+						event.preventDefault();
+						setFormError('');
+						if (!draft.phone.trim() && !draft.email.trim()) {
+							setFormError(m.customer_contact_required());
+							return;
+						}
+						try {
+							const input = {
+								branchId,
+								name: draft.name.trim(),
+								email: draft.email.trim().toLowerCase(),
+								phone: draft.phone.trim(),
+								notes: draft.notes.trim(),
+							};
+							if (editingCustomer) {
+								const saved = await update.mutateAsync({
+									...input,
+									id: editingCustomer.id,
+								});
+								if (selectedCustomerId === saved.id)
+									onSelectedCustomerChange(saved);
+							} else {
+								const created = await create.mutateAsync(input);
+								await refreshCustomers();
+								onSelect(created);
+								return;
+							}
+							await refreshCustomers();
+							setEditingCustomer(undefined);
+						} catch (cause) {
+							setFormError(
+								cause instanceof Error
+									? cause.message
+									: m.unable_save_customer(),
+							);
+						}
+					}}
 				>
-					<span className="grid size-11 place-items-center rounded-full bg-neutral-100 text-neutral-500">
-						<UserRound size={18} />
-					</span>
-					<span className="min-w-0 flex-1">
-						<span className="block text-sm font-black">{m.walk_in()}</span>
-						<span className="mt-0.5 block text-xs text-neutral-400">
-							{m.continue_without_customer()}
-						</span>
-					</span>
-					{selectedCustomerId === null && (
-						<Check size={18} className="text-brand" />
-					)}
-				</button>
-				<div className="my-2 px-3 text-[11px] font-black uppercase tracking-[.14em] text-neutral-400">
-					{search.trim() ? m.search_results() : m.recent_customers()}
-				</div>
-				{query.isError && (
-					<p className="m-2 rounded-xl bg-red-50 p-3 text-sm font-semibold text-red-700">
-						{query.error.message}
-					</p>
-				)}
-				<div className="grid gap-1">
-					{query.data?.map((customer) => (
+					<div className="max-h-[65vh] space-y-4 overflow-y-auto p-5">
+						<p className="text-sm text-neutral-500">
+							{m.customer_details_hint()}
+						</p>
+						<label className="block text-sm font-bold">
+							{m.full_name()}
+							<input
+								autoFocus
+								required
+								maxLength={100}
+								value={draft.name}
+								onChange={(event) =>
+									setDraft((value) => ({ ...value, name: event.target.value }))
+								}
+								className="mt-2 h-12 w-full rounded-xl border border-neutral-200 px-3 outline-none focus:border-brand"
+							/>
+						</label>
+						<div className="grid gap-4 sm:grid-cols-2">
+							<label className="block text-sm font-bold">
+								{m.phone()}
+								<input
+									maxLength={40}
+									value={draft.phone}
+									onChange={(event) =>
+										setDraft((value) => ({
+											...value,
+											phone: event.target.value,
+										}))
+									}
+									className="mt-2 h-12 w-full rounded-xl border border-neutral-200 px-3 outline-none focus:border-brand"
+								/>
+							</label>
+							<label className="block text-sm font-bold">
+								{m.email()}
+								<input
+									type="email"
+									value={draft.email}
+									onChange={(event) =>
+										setDraft((value) => ({
+											...value,
+											email: event.target.value,
+										}))
+									}
+									className="mt-2 h-12 w-full rounded-xl border border-neutral-200 px-3 outline-none focus:border-brand"
+								/>
+							</label>
+						</div>
+						<label className="block text-sm font-bold">
+							{m.notes()}
+							<textarea
+								maxLength={500}
+								value={draft.notes}
+								onChange={(event) =>
+									setDraft((value) => ({ ...value, notes: event.target.value }))
+								}
+								className="mt-2 min-h-24 w-full rounded-xl border border-neutral-200 p-3 outline-none focus:border-brand"
+							/>
+						</label>
+						{editingCustomer && (
+							<div className="rounded-xl border border-neutral-200 p-3">
+								<div className="flex flex-wrap gap-2">
+									<button
+										type="button"
+										disabled={setStatus.isPending}
+										onClick={async () => {
+											setFormError('');
+											try {
+												const status: PosCustomer['status'] =
+													editingCustomer.status === 'banned'
+														? 'active'
+														: 'banned';
+												await setStatus.mutateAsync({
+													branchId,
+													id: editingCustomer.id,
+													status,
+												});
+												const changed = {
+													...editingCustomer,
+													status,
+													bannedAt: status === 'banned' ? new Date() : null,
+												};
+												setEditingCustomer(changed);
+												if (selectedCustomerId === changed.id)
+													onSelectedCustomerChange(
+														status === 'banned' ? null : changed,
+													);
+												await refreshCustomers();
+											} catch (cause) {
+												setFormError(
+													cause instanceof Error
+														? cause.message
+														: m.unable_save_customer(),
+												);
+											}
+										}}
+										className="inline-flex h-10 items-center gap-2 rounded-xl border border-amber-300 px-3 text-xs font-black text-amber-800 disabled:opacity-40"
+									>
+										<Ban size={15} />
+										{editingCustomer.status === 'banned'
+											? m.unban_customer()
+											: m.ban_customer()}
+									</button>
+									<button
+										type="button"
+										disabled={!canDelete}
+										onClick={() => setConfirmDelete(true)}
+										className="inline-flex h-10 items-center gap-2 rounded-xl border border-red-200 px-3 text-xs font-black text-red-700 disabled:cursor-not-allowed disabled:opacity-35"
+									>
+										<Trash2 size={15} /> {m.delete_customer()}
+									</button>
+								</div>
+								<p className="mt-2 text-xs text-neutral-500">
+									{editingCustomer.hasOrders
+										? m.delete_customer_blocked_orders()
+										: m.cashier_delete_customer_hint()}
+								</p>
+								{confirmDelete && canDelete && (
+									<div className="mt-3 rounded-xl bg-red-50 p-3">
+										<p className="text-xs font-bold text-red-800">
+											{m.delete_customer_description()}
+										</p>
+										<div className="mt-2 flex gap-2">
+											<button
+												type="button"
+												onClick={() => setConfirmDelete(false)}
+												className="h-9 rounded-lg border bg-white px-3 text-xs font-bold"
+											>
+												{m.cancel()}
+											</button>
+											<button
+												type="button"
+												disabled={remove.isPending}
+												onClick={async () => {
+													setFormError('');
+													try {
+														await remove.mutateAsync({
+															branchId,
+															id: editingCustomer.id,
+														});
+														if (selectedCustomerId === editingCustomer.id)
+															onSelectedCustomerChange(null);
+														await refreshCustomers();
+														setEditingCustomer(undefined);
+													} catch (cause) {
+														setFormError(
+															cause instanceof Error
+																? cause.message
+																: m.unable_delete_customer(),
+														);
+													}
+												}}
+												className="h-9 rounded-lg bg-red-600 px-3 text-xs font-bold text-white disabled:opacity-40"
+											>
+												{remove.isPending ? m.saving() : m.delete()}
+											</button>
+										</div>
+									</div>
+								)}
+							</div>
+						)}
+						{formError && (
+							<p className="rounded-xl bg-red-50 p-3 text-sm font-bold text-red-700">
+								{formError}
+							</p>
+						)}
+					</div>
+					<div className="flex justify-end gap-2 border-t bg-neutral-50 p-4">
 						<button
-							key={customer.id}
 							type="button"
-							onClick={() => onSelect(customer)}
-							className={`flex w-full items-center gap-3 rounded-2xl p-3 text-left transition ${selectedCustomerId === customer.id ? 'bg-brand/10 ring-1 ring-brand/20' : 'hover:bg-neutral-50'}`}
+							onClick={() => setEditingCustomer(undefined)}
+							className="h-10 rounded-xl border bg-white px-4 text-sm font-bold"
 						>
-							<span className="grid size-11 shrink-0 place-items-center rounded-full bg-gradient-to-br from-orange-100 to-amber-50 text-sm font-black text-brand-dark">
-								{customer.name
-									.split(/\s+/)
-									.slice(0, 2)
-									.map((part) => part[0])
-									.join('')
-									.toUpperCase()}
+							{m.cancel()}
+						</button>
+						<button
+							type="submit"
+							disabled={
+								create.isPending || update.isPending || !draft.name.trim()
+							}
+							className="h-10 rounded-xl bg-brand px-4 text-sm font-black text-white disabled:opacity-40"
+						>
+							{create.isPending || update.isPending
+								? m.saving()
+								: editingCustomer
+									? m.save_customer()
+									: m.add_customer()}
+						</button>
+					</div>
+				</form>
+			) : (
+				<>
+					<div className="border-b bg-neutral-50/70 p-5">
+						<div className="mb-3 flex items-center justify-between gap-3">
+							<p className="text-sm text-neutral-500">
+								{m.find_customer_hint()}
+							</p>
+							<button
+								type="button"
+								onClick={beginCreate}
+								className="inline-flex h-9 shrink-0 items-center gap-2 rounded-xl bg-brand px-3 text-xs font-black text-white"
+							>
+								<UserPlus size={15} /> {m.add_customer()}
+							</button>
+						</div>
+						<label className="relative block rounded-2xl bg-white shadow-sm">
+							<Search
+								size={18}
+								className="absolute left-4 top-1/2 -translate-y-1/2 text-neutral-400"
+							/>
+							<input
+								autoFocus
+								value={search}
+								onChange={(event) => setSearch(event.target.value)}
+								placeholder={m.customer_search()}
+								className="h-14 w-full rounded-2xl border border-neutral-200 bg-transparent pl-12 pr-11 text-sm outline-none focus:border-brand"
+							/>
+							{search !== debouncedSearch || query.isFetching ? (
+								<LoaderCircle
+									size={17}
+									className="absolute right-4 top-[18px] animate-spin text-neutral-400"
+								/>
+							) : null}
+						</label>
+					</div>
+					<div className="max-h-[55vh] overflow-y-auto p-3">
+						<button
+							type="button"
+							onClick={onClear}
+							className={`mb-2 flex w-full items-center gap-3 rounded-2xl p-3 text-left transition ${selectedCustomerId === null ? 'bg-brand/10 ring-1 ring-brand/20' : 'hover:bg-neutral-50'}`}
+						>
+							<span className="grid size-11 place-items-center rounded-full bg-neutral-100 text-neutral-500">
+								<UserRound size={18} />
 							</span>
 							<span className="min-w-0 flex-1">
-								<span className="block truncate text-sm font-black">
-									{customer.name}
+								<span className="block text-sm font-black">{m.walk_in()}</span>
+								<span className="mt-0.5 block text-xs text-neutral-400">
+									{m.continue_without_customer()}
 								</span>
-								<span className="mt-1 block truncate text-xs text-neutral-400">
-									{[customer.phone, customer.email]
-										.filter(Boolean)
-										.join(' · ') || m.no_contact_details()}
-								</span>
-								{(customer.creditBalance > 0 || customer.loyaltyPoints > 0) && (
-									<span className="mt-1.5 flex flex-wrap gap-1.5 text-[10px] font-bold">
-										{customer.creditBalance > 0 && (
-											<span className="rounded-md bg-violet-50 px-1.5 py-0.5 text-violet-700">
-												${(customer.creditBalance / 100).toFixed(2)}{' '}
-												{m.customer_credit().toLowerCase()}
-											</span>
-										)}
-										{customer.loyaltyPoints > 0 && (
-											<span className="rounded-md bg-amber-50 px-1.5 py-0.5 text-amber-700">
-												{customer.loyaltyPoints} {m.loyalty_points()}
-											</span>
-										)}
-									</span>
-								)}
 							</span>
-							{selectedCustomerId === customer.id && (
+							{selectedCustomerId === null && (
 								<Check size={18} className="text-brand" />
 							)}
 						</button>
-					))}
-				</div>
-				{!query.isPending && !query.isError && query.data?.length === 0 && (
-					<div className="px-6 py-14 text-center text-neutral-400">
-						<UserRound className="mx-auto" size={28} />
-						<p className="mt-3 text-sm font-bold">{m.no_customers_found()}</p>
-						<p className="mt-1 text-xs">{m.try_customer_search()}</p>
+						<div className="my-2 px-3 text-[11px] font-black uppercase tracking-[.14em] text-neutral-400">
+							{search.trim() ? m.search_results() : m.recent_customers()}
+						</div>
+						{query.isError && (
+							<p className="m-2 rounded-xl bg-red-50 p-3 text-sm font-semibold text-red-700">
+								{query.error.message}
+							</p>
+						)}
+						<div className="grid gap-1">
+							{query.data?.map((customer) => (
+								<div
+									key={customer.id}
+									className={`flex items-center rounded-2xl transition ${customer.status === 'banned' ? 'bg-red-50/70' : selectedCustomerId === customer.id ? 'bg-brand/10 ring-1 ring-brand/20' : 'hover:bg-neutral-50'}`}
+								>
+									<button
+										type="button"
+										disabled={customer.status === 'banned'}
+										onClick={() => onSelect(customer)}
+										className="flex min-w-0 flex-1 items-center gap-3 p-3 text-left disabled:cursor-not-allowed"
+									>
+										<span className="grid size-11 shrink-0 place-items-center rounded-full bg-gradient-to-br from-orange-100 to-amber-50 text-sm font-black text-brand-dark">
+											{customer.name
+												.split(/\s+/)
+												.slice(0, 2)
+												.map((part) => part[0])
+												.join('')
+												.toUpperCase()}
+										</span>
+										<span className="min-w-0 flex-1">
+											<span className="block truncate text-sm font-black">
+												{customer.name}
+											</span>
+											<span className="mt-1 block truncate text-xs text-neutral-400">
+												{[customer.phone, customer.email]
+													.filter(Boolean)
+													.join(' · ') || m.no_contact_details()}
+											</span>
+											{(customer.creditBalance > 0 ||
+												customer.loyaltyPoints > 0) && (
+												<span className="mt-1.5 flex flex-wrap gap-1.5 text-[10px] font-bold">
+													{customer.creditBalance > 0 && (
+														<span className="rounded-md bg-violet-50 px-1.5 py-0.5 text-violet-700">
+															${(customer.creditBalance / 100).toFixed(2)}{' '}
+															{m.customer_credit().toLowerCase()}
+														</span>
+													)}
+													{customer.loyaltyPoints > 0 && (
+														<span className="rounded-md bg-amber-50 px-1.5 py-0.5 text-amber-700">
+															{customer.loyaltyPoints} {m.loyalty_points()}
+														</span>
+													)}
+												</span>
+											)}
+										</span>
+										{customer.status === 'banned' ? (
+											<span className="rounded-lg bg-red-100 px-2 py-1 text-[10px] font-black uppercase text-red-700">
+												{m.banned_customer()}
+											</span>
+										) : selectedCustomerId === customer.id ? (
+											<Check size={18} className="text-brand" />
+										) : null}
+									</button>
+									<button
+										type="button"
+										onClick={() => beginEdit(customer)}
+										className="mr-2 grid size-9 shrink-0 place-items-center rounded-xl text-neutral-500 hover:bg-white hover:text-neutral-900"
+										aria-label={`${m.edit_customer()}: ${customer.name}`}
+									>
+										<Pencil size={15} />
+									</button>
+								</div>
+							))}
+						</div>
+						{!query.isPending && !query.isError && query.data?.length === 0 && (
+							<div className="px-6 py-14 text-center text-neutral-400">
+								<UserRound className="mx-auto" size={28} />
+								<p className="mt-3 text-sm font-bold">
+									{m.no_customers_found()}
+								</p>
+								<p className="mt-1 text-xs">{m.try_customer_search()}</p>
+							</div>
+						)}
 					</div>
-				)}
-			</div>
+				</>
+			)}
 		</Modal>
 	);
 }
@@ -2664,6 +3015,9 @@ function OrdersDrawer({
 	const refund = useMutation(orpc.pos.refundOrder.mutationOptions());
 	const cancel = useMutation(orpc.pos.cancelOrder.mutationOptions());
 	const serve = useMutation(orpc.pos.serveOrder.mutationOptions());
+	const updateKitchen = useMutation(
+		orpc.pos.updateKitchenStatus.mutationOptions(),
+	);
 	const confirmPayment = useMutation(
 		orpc.pos.confirmPendingPayment.mutationOptions(),
 	);
@@ -2883,6 +3237,30 @@ function OrdersDrawer({
 										setShowVerifyPayment(true);
 									}}
 									verifyingPayment={confirmPayment.isPending}
+									updatingKitchen={updateKitchen.isPending}
+									onKitchenStatus={async (kitchenStatus) => {
+										setFeedback('');
+										try {
+											await updateKitchen.mutateAsync({
+												branchId,
+												orderId: selectedOrder.data.id,
+												kitchenStatus,
+											});
+											await queryClient.invalidateQueries({
+												queryKey: orpc.pos.listActiveOrders.key(),
+											});
+											await selectedOrder.refetch();
+											setFeedback(m.order_status_updated());
+											playPosFeedback('success', soundEnabled);
+										} catch (cause) {
+											playPosFeedback('error', soundEnabled);
+											setFeedback(
+												cause instanceof Error
+													? cause.message
+													: m.unable_update_order(),
+											);
+										}
+									}}
 									serving={serve.isPending}
 									onServe={async () => {
 										setFeedback('');
@@ -3309,6 +3687,8 @@ function PastOrderDetail({
 	onCancel,
 	onVerifyPayment,
 	verifyingPayment,
+	onKitchenStatus,
+	updatingKitchen,
 	onServe,
 	serving,
 	onPrintRefund,
@@ -3320,6 +3700,10 @@ function PastOrderDetail({
 	onCancel: () => void;
 	onVerifyPayment: () => void;
 	verifyingPayment: boolean;
+	onKitchenStatus: (
+		kitchenStatus: 'to_cook' | 'cooking' | 'done',
+	) => Promise<void>;
+	updatingKitchen: boolean;
 	onServe: () => Promise<void>;
 	serving: boolean;
 	onPrintRefund: (refundId: string) => void;
@@ -3337,6 +3721,16 @@ function PastOrderDetail({
 		order.status === 'completed' &&
 		order.kitchenStatus === 'done' &&
 		['paid', 'partially_refunded', 'refunded'].includes(order.paymentStatus);
+	const nextKitchenAction =
+		order.status === 'served' || order.status === 'cancelled'
+			? null
+			: order.kitchenStatus === 'to_cook'
+				? { status: 'cooking' as const, label: m.start_cooking() }
+				: order.kitchenStatus === 'cooking'
+					? { status: 'done' as const, label: m.mark_ready() }
+					: order.kitchenStatus === 'done'
+						? { status: 'cooking' as const, label: m.back_to_cooking() }
+						: null;
 	return (
 		<div className="p-4">
 			<button
@@ -3529,8 +3923,24 @@ function PastOrderDetail({
 			{(cancellable ||
 				refundable ||
 				canServe ||
+				nextKitchenAction ||
 				Boolean(order.pendingPayment)) && (
 				<div className="mt-4 grid gap-2 sm:grid-cols-2">
+					{nextKitchenAction && (
+						<button
+							type="button"
+							disabled={updatingKitchen || serving}
+							onClick={() => void onKitchenStatus(nextKitchenAction.status)}
+							className="inline-flex h-12 items-center justify-center gap-2 rounded-lg border border-amber-200 bg-amber-50 text-sm font-black text-amber-900 transition hover:bg-amber-100 disabled:opacity-50"
+						>
+							{updatingKitchen ? (
+								<LoaderCircle className="animate-spin" size={17} />
+							) : (
+								<ChefHat size={17} />
+							)}
+							{nextKitchenAction.label}
+						</button>
+					)}
 					{order.pendingPayment && (
 						<button
 							type="button"
@@ -3887,16 +4297,22 @@ function PaymentDialog({
 	methods,
 	total,
 	customer,
+	preferredPaymentKey,
 	onClose,
 	onCharge,
 }: {
 	methods: PosData['paymentMethods'];
 	total: number | null;
 	customer: { name: string; creditBalance: number } | null;
+	preferredPaymentKey: string | null;
 	onClose: () => void;
 	onCharge: (payments: PaymentAllocation[]) => Promise<void>;
 }) {
-	const [amounts, setAmounts] = useState<Record<string, string>>({});
+	const [amounts, setAmounts] = useState<Record<string, string>>(() =>
+		preferredPaymentKey && total !== null
+			? { [preferredPaymentKey]: (total / 100).toFixed(2) }
+			: {},
+	);
 	const [pending, setPending] = useState(false);
 	const [error, setError] = useState('');
 	const displayMethods = methods.map((method) => ({
@@ -4190,7 +4606,7 @@ function PaymentDialog({
 								setPending(false);
 							}
 						}}
-						className="mt-4 inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand text-sm font-black text-white shadow-sm transition active:scale-[.99] disabled:cursor-not-allowed disabled:opacity-40"
+						className="mt-4 inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand text-sm font-black text-white transition active:scale-[.99] disabled:cursor-not-allowed disabled:opacity-40"
 					>
 						{pending ? (
 							<LoaderCircle size={18} className="animate-spin" />

@@ -1,4 +1,4 @@
-import { ORPCError, os } from '@orpc/server';
+import { ORPCError } from '@orpc/server';
 import {
 	and,
 	asc,
@@ -44,7 +44,7 @@ import {
 	includedTaxAmount,
 	isCustomerOrderComplete,
 	normalizeCustomerPhone,
-	orderDateInTimeZone,
+	orderDateUtc,
 	orderReference,
 	posOrderTotals,
 } from '#/lib/business-rules';
@@ -56,7 +56,6 @@ import {
 import {
 	constantTimeEqual,
 	createCustomerSession,
-	type CustomerRequestContext,
 	currentCustomerSession,
 	keyedHash,
 	randomNumericCode,
@@ -81,7 +80,8 @@ import {
 	type EffectivePaymentMethod,
 } from '#/lib/payment-settings.server';
 
-const procedure = os.$context<CustomerRequestContext>();
+import { procedure, type ORPCContext } from '../server';
+
 const slugSchema = z
 	.string()
 	.trim()
@@ -109,7 +109,7 @@ const customerOrderInput = z.object({
 	lines: z.array(orderLineInput).min(1).max(50),
 });
 
-function noStore(context: CustomerRequestContext) {
+function noStore(context: ORPCContext) {
 	context.responseHeaders?.set('Cache-Control', 'private, no-store, max-age=0');
 	context.responseHeaders?.set('Vary', 'Cookie');
 }
@@ -135,6 +135,7 @@ async function restaurantBranch(
 	const branch = await db.query.restaurants.findFirst({
 		where: and(
 			eq(restaurants.slug, slug),
+			isNull(restaurants.disabledAt),
 			or(
 				eq(restaurants.id, business.id),
 				eq(restaurants.parentRestaurantId, business.id),
@@ -222,22 +223,36 @@ async function ensureRestaurantCustomer({
 }
 
 async function requireCustomer(
-	context: CustomerRequestContext,
+	context: ORPCContext,
 	business: typeof restaurants.$inferSelect,
 ) {
-	const identity = await currentCustomerSession(context, business.id);
+	const identity = await optionalCustomer(context, business);
 	if (!identity)
 		throw new ORPCError('UNAUTHORIZED', {
 			message: 'Verify your phone number to continue',
 		});
+	return identity;
+}
+
+async function optionalCustomer(
+	context: ORPCContext,
+	business: typeof restaurants.$inferSelect,
+) {
+	const identity = await currentCustomerSession(context, business.id);
+	if (!identity) return null;
+	const customer =
+		identity.customer ??
+		(await ensureRestaurantCustomer({
+			business,
+			account: identity.account,
+		}));
+	if (customer.status === 'banned')
+		throw new ORPCError('FORBIDDEN', {
+			message: 'This customer is banned from ordering at this restaurant',
+		});
 	return {
 		...identity,
-		customer:
-			identity.customer ??
-			(await ensureRestaurantCustomer({
-				business,
-				account: identity.account,
-			})),
+		customer,
 	};
 }
 
@@ -402,6 +417,10 @@ export const verifyOtp = procedure
 				message: 'This customer account is unavailable',
 			});
 		const customer = await ensureRestaurantCustomer({ business, account });
+		if (customer.status === 'banned')
+			throw new ORPCError('FORBIDDEN', {
+				message: 'This customer is banned from ordering at this restaurant',
+			});
 		await createCustomerSession({ context, accountId: account.id });
 		return {
 			authenticated: true,
@@ -418,7 +437,7 @@ export const session = procedure
 	.handler(async ({ context, input }) => {
 		noStore(context);
 		const business = await rootRestaurant(input.restaurantSlug);
-		const identity = await currentCustomerSession(context, business.id);
+		const identity = await optionalCustomer(context, business);
 		if (!identity) return { authenticated: false as const, customer: null };
 		return {
 			authenticated: true as const,
@@ -544,6 +563,7 @@ async function resolveCustomerOrderLines(
 			!item.onlineOrderingEnabled ||
 			!item.isVisible ||
 			!item.isAvailable ||
+			!assignment.isAvailable ||
 			item.isOutOfStock
 		)
 			throw new ORPCError('BAD_REQUEST', {
@@ -613,7 +633,6 @@ export const validateDiscount = procedure
 	.handler(async ({ context, input }) => {
 		noStore(context);
 		const business = await rootRestaurant(input.restaurantSlug);
-		await requireCustomer(context, business);
 		const branch = await restaurantBranch(business, input.branchSlug);
 		const [{ resolved }, discount] = await Promise.all([
 			resolveCustomerOrderLines(branch.id, input.lines),
@@ -897,7 +916,12 @@ export const placeOrder = procedure
 	.handler(async ({ context, input }) => {
 		noStore(context);
 		const business = await rootRestaurant(input.restaurantSlug);
-		const identity = await requireCustomer(context, business);
+		const identity = await optionalCustomer(context, business);
+		if (!identity && input.type !== 'dine_in')
+			throw new ORPCError('UNAUTHORIZED', {
+				message:
+					'Guest checkout is available only for dine-in orders with a table',
+			});
 		const branch = await restaurantBranch(business, input.branchSlug);
 		const requestHash = await sha256(JSON.stringify(input));
 		let requestId = ulid();
@@ -905,7 +929,7 @@ export const placeOrder = procedure
 			.insert(customerOrderRequests)
 			.values({
 				id: requestId,
-				accountId: identity.account.id,
+				accountId: identity?.account.id ?? null,
 				restaurantId: business.id,
 				idempotencyKey: input.idempotencyKey,
 				requestHash,
@@ -916,7 +940,9 @@ export const placeOrder = procedure
 		if (!inserted[0]) {
 			const existing = await db.query.customerOrderRequests.findFirst({
 				where: and(
-					eq(customerOrderRequests.accountId, identity.account.id),
+					identity
+						? eq(customerOrderRequests.accountId, identity.account.id)
+						: isNull(customerOrderRequests.accountId),
 					eq(customerOrderRequests.restaurantId, business.id),
 					eq(customerOrderRequests.idempotencyKey, input.idempotencyKey),
 				),
@@ -932,7 +958,9 @@ export const placeOrder = procedure
 					where: and(
 						eq(orders.id, existing.orderId),
 						eq(orders.restaurantId, branch.id),
-						eq(orders.customerId, identity.customer.id),
+						identity
+							? eq(orders.customerId, identity.customer.id)
+							: isNull(orders.customerId),
 						eq(orders.source, 'online'),
 					),
 				});
@@ -951,6 +979,10 @@ export const placeOrder = procedure
 					pendingOrder.requestedPaymentProvider === 'customer_credit' &&
 					pendingOrder.paymentStatus === 'unpaid'
 				) {
+					if (!identity)
+						throw new ORPCError('CONFLICT', {
+							message: 'Account credit requires a customer account',
+						});
 					const [methods, costRows] = await Promise.all([
 						effectivePaymentMethods(business.id, branch.id),
 						db
@@ -1038,11 +1070,11 @@ export const placeOrder = procedure
 						message: 'This table is unavailable',
 					});
 			}
-			const openState = openingStateAt(branch.openingHours, branch.timeZone);
+			const openState = openingStateAt(branch.openingHours, business.timeZone);
 			const scheduledFor = openState.isOpen
 				? null
 				: input.prebookWhenClosed
-					? nextOpeningAt(branch.openingHours, branch.timeZone)
+					? nextOpeningAt(branch.openingHours, business.timeZone)
 					: null;
 			if (!openState.isOpen && !scheduledFor)
 				throw new ORPCError('BAD_REQUEST', {
@@ -1051,6 +1083,10 @@ export const placeOrder = procedure
 						: 'This location is closed. Choose prebooking to continue',
 				});
 			const methods = await effectivePaymentMethods(business.id, branch.id);
+			if (!identity && input.paymentProvider === 'customer_credit')
+				throw new ORPCError('UNAUTHORIZED', {
+					message: 'Account credit requires a customer account',
+				});
 			const paymentMethod = effectiveMethod(
 				methods,
 				input.paymentProvider,
@@ -1079,6 +1115,7 @@ export const placeOrder = procedure
 			);
 			if (
 				input.paymentProvider === 'customer_credit' &&
+				identity &&
 				identity.customer.creditBalance < totals.total
 			)
 				throw new ORPCError('BAD_REQUEST', {
@@ -1087,10 +1124,7 @@ export const placeOrder = procedure
 			const dispatch =
 				input.paymentProvider === 'pay_at_counter' ||
 				input.paymentProvider === 'customer_credit';
-			const sequenceDate = orderDateInTimeZone(
-				scheduledFor ?? new Date(),
-				branch.timeZone,
-			);
+			const sequenceDate = orderDateUtc(scheduledFor ?? new Date());
 			const orderNumber = await nextOrderNumber(branch.id, sequenceDate);
 			const orderId = ulid();
 			const orderRef = datedOrderReference(sequenceDate, orderNumber);
@@ -1100,14 +1134,14 @@ export const placeOrder = procedure
 				restaurantId: branch.id,
 				cashierId: null,
 				registerSessionId: null,
-				customerId: identity.customer.id,
+				customerId: identity?.customer.id ?? null,
 				floorId: table?.floorId ?? null,
 				tableId: table?.id ?? null,
 				orderDate: sequenceDate,
 				orderNumber,
 				orderRef,
 				source: 'online' as const,
-				customerPhone: identity.account.phoneE164,
+				customerPhone: identity?.account.phoneE164 ?? '',
 				deliveryAddress: input.type === 'delivery' ? input.deliveryAddress : '',
 				type: input.type,
 				workflow: 'pay_later' as const,
@@ -1247,6 +1281,10 @@ export const placeOrder = procedure
 			}
 			if (discount) incrementedDiscountId = discount.id;
 			if (input.paymentProvider === 'customer_credit') {
+				if (!identity)
+					throw new ORPCError('UNAUTHORIZED', {
+						message: 'Account credit requires a customer account',
+					});
 				await settleCustomerCredit({
 					order: orderValues,
 					customer: identity.customer,
@@ -1316,7 +1354,8 @@ export const placeOrder = procedure
 					entityType: 'order',
 					entityId: createdOrderId,
 					metadata: {
-						customerId: identity.customer.id,
+						customerId: identity?.customer.id ?? null,
+						guestCheckout: !identity,
 						orderRef: result.orderRef,
 						orderType: input.type,
 						paymentProvider: result.paymentProvider,
@@ -1340,9 +1379,12 @@ export const accountOverview = procedure
 			.select({ id: restaurants.id, name: restaurants.name })
 			.from(restaurants)
 			.where(
-				or(
-					eq(restaurants.id, business.id),
-					eq(restaurants.parentRestaurantId, business.id),
+				and(
+					isNull(restaurants.disabledAt),
+					or(
+						eq(restaurants.id, business.id),
+						eq(restaurants.parentRestaurantId, business.id),
+					),
 				),
 			);
 		const branchIds = branchRows.map((branch) => branch.id);
@@ -1402,6 +1444,7 @@ export const accountOverview = procedure
 				slug: business.slug,
 				logoUrl: business.logoUrl,
 				currency: business.currency,
+				branchCount: branchRows.length,
 			},
 			customer: {
 				id: identity.customer.id,

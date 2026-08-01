@@ -17,6 +17,23 @@ export type OpeningHourPeriod = {
 	close: string;
 };
 export type OpeningHours = Record<OpeningHourDay, OpeningHourPeriod>;
+export const timeFormats = ['12h', '24h'] as const;
+export type TimeFormat = (typeof timeFormats)[number];
+export const timeFormatSchema = z.enum(timeFormats);
+
+export const timeZoneSchema = z
+	.string()
+	.trim()
+	.min(1)
+	.max(100)
+	.refine((value) => {
+		try {
+			new Intl.DateTimeFormat('en-US', { timeZone: value }).format();
+			return true;
+		} catch {
+			return false;
+		}
+	}, 'Choose a valid IANA time zone');
 
 const timeSchema = z
 	.string()
@@ -106,6 +123,26 @@ export function openingStateAt(
 	};
 }
 
-export function openingHoursLabel(period: OpeningHourPeriod) {
-	return period.closed ? 'Closed' : `${period.open}–${period.close}`;
+export function formatOpeningTime(
+	value: string,
+	timeFormat: TimeFormat,
+	locale = 'en',
+) {
+	const [hour = 0, minute = 0] = value.split(':').map(Number);
+	return new Intl.DateTimeFormat(locale, {
+		timeZone: 'UTC',
+		hour: 'numeric',
+		minute: '2-digit',
+		hourCycle: timeFormat === '12h' ? 'h12' : 'h23',
+	}).format(new Date(Date.UTC(2024, 0, 1, hour, minute)));
+}
+
+export function openingHoursLabel(
+	period: OpeningHourPeriod,
+	timeFormat: TimeFormat = '24h',
+	locale = 'en',
+) {
+	return period.closed
+		? 'Closed'
+		: `${formatOpeningTime(period.open, timeFormat, locale)}–${formatOpeningTime(period.close, timeFormat, locale)}`;
 }

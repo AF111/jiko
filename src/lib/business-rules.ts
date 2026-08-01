@@ -153,6 +153,29 @@ export function normalizeCustomerPhone(value: string) {
 	return `${prefix}${digits}`;
 }
 
+export function normalizeCustomerEmail(value: string) {
+	return value.trim().toLowerCase();
+}
+
+export function customerIdentityKeys({
+	phone,
+	email,
+}: {
+	phone: string;
+	email: string;
+}) {
+	const normalizedEmail = normalizeCustomerEmail(email);
+	const trimmedPhone = phone.trim();
+	if (!trimmedPhone && !normalizedEmail)
+		throw new Error('Enter a phone number or email address');
+	return {
+		phone: trimmedPhone,
+		email: normalizedEmail,
+		phoneKey: trimmedPhone ? normalizeCustomerPhone(trimmedPhone) : null,
+		emailKey: trimmedPhone ? null : normalizedEmail,
+	};
+}
+
 export function includedTaxAmount(total: number, rateBasisPoints: number) {
 	if (
 		!Number.isInteger(total) ||
@@ -173,6 +196,29 @@ export const immediatePaymentMethods = [
 	'customer_credit',
 ] as const;
 export type ImmediatePaymentMethod = string;
+
+export function preferredPosPaymentKey(
+	methods: ReadonlyArray<{
+		key: string;
+		method: string;
+		paymentAccountId?: string | null;
+	}>,
+	requestedProvider: string | null | undefined,
+	paymentAccountId?: string | null,
+) {
+	if (!requestedProvider) return null;
+	const method =
+		requestedProvider === 'pay_at_counter' ? 'cash' : requestedProvider;
+	if (paymentAccountId) {
+		const exact = methods.find(
+			(candidate) =>
+				candidate.method === method &&
+				candidate.paymentAccountId === paymentAccountId,
+		);
+		if (exact) return exact.key;
+	}
+	return methods.find((candidate) => candidate.method === method)?.key ?? null;
+}
 
 export function resolvedPaymentAllocations(
 	orderTotal: number,
@@ -645,6 +691,34 @@ export type OrderWorkflowAction =
 	| 'finish_cooking'
 	| 'mark_served';
 
+export function nextCashierKitchenState({
+	orderStatus,
+	paymentStatus,
+	kitchenStatus,
+	nextKitchenStatus,
+}: {
+	orderStatus: string;
+	paymentStatus: string;
+	kitchenStatus: string | null;
+	nextKitchenStatus: 'to_cook' | 'cooking' | 'done';
+}) {
+	if (orderStatus === 'served')
+		throw new Error('Served orders are final and cannot be moved back');
+	if (orderStatus === 'cancelled')
+		throw new Error('Cancelled orders cannot be changed');
+	const allowed =
+		(kitchenStatus === 'to_cook' && nextKitchenStatus === 'cooking') ||
+		(kitchenStatus === 'cooking' && nextKitchenStatus === 'done') ||
+		(kitchenStatus === 'done' && nextKitchenStatus === 'cooking');
+	if (!allowed) throw new Error('This order cannot move to that kitchen stage');
+	return {
+		status: isOrderFulfilled(paymentStatus, nextKitchenStatus)
+			? ('completed' as const)
+			: ('open' as const),
+		kitchenStatus: nextKitchenStatus,
+	};
+}
+
 export function nextOrderWorkflowState({
 	action,
 	orderStatus,
@@ -695,13 +769,8 @@ export function nextOrderWorkflowState({
 	};
 }
 
-export function orderDateInTimeZone(date: Date, timeZone: string) {
-	return new Intl.DateTimeFormat('en-CA', {
-		timeZone,
-		year: 'numeric',
-		month: '2-digit',
-		day: '2-digit',
-	}).format(date);
+export function orderDateUtc(date: Date) {
+	return date.toISOString().slice(0, 10);
 }
 
 const isoDatePattern = /^\d{4}-\d{2}-\d{2}$/;

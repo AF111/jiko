@@ -1,5 +1,6 @@
 import { Check, LayoutGrid, PanelLeft } from 'lucide-react';
 import type { StorefrontStyle } from '#/lib/storefront-style';
+import { storefrontThemeStyle } from '#/lib/storefront-theme';
 import { m } from '#/paraglide/messages';
 
 const styles: Array<{
@@ -110,5 +111,92 @@ export function StorefrontStylePicker({
 				})}
 			</div>
 		</fieldset>
+	);
+}
+
+export function StorefrontThemePicker({
+	brandColor,
+	accentColor,
+	onBrandColorChange,
+	onAccentColorChange,
+}: {
+	brandColor: string;
+	accentColor: string;
+	onBrandColorChange: (value: string) => void;
+	onAccentColorChange: (value: string) => void;
+}) {
+	return (
+		<fieldset className="md:col-span-2">
+			<legend className="text-sm font-semibold text-foreground">
+				{m.storefront_colors()}
+			</legend>
+			<p className="mt-1 text-xs leading-5 text-muted">
+				{m.storefront_colors_description()}
+			</p>
+			<div
+				className="mt-3 grid gap-4 rounded-ui border border-ui-border bg-surface-muted p-4 md:grid-cols-[1fr_1fr_14rem]"
+				style={storefrontThemeStyle({ brandColor, accentColor })}
+			>
+				<StorefrontColorField
+					id="storefront-brand-color"
+					label={m.storefront_brand_color()}
+					value={brandColor}
+					onChange={onBrandColorChange}
+				/>
+				<StorefrontColorField
+					id="storefront-accent-color"
+					label={m.storefront_accent_color()}
+					value={accentColor}
+					onChange={onAccentColorChange}
+				/>
+				<div className="overflow-hidden rounded-ui border border-ui-border bg-surface">
+					<div className="h-12 bg-brand" />
+					<div className="space-y-2 p-3">
+						<div className="h-2.5 w-2/3 rounded-full bg-ui-border-strong" />
+						<div className="h-2 w-full rounded-full bg-ui-border" />
+						<div className="flex gap-2 pt-2">
+							<span className="h-7 flex-1 rounded-ui bg-brand" />
+							<span className="size-7 rounded-ui bg-accent" />
+						</div>
+					</div>
+				</div>
+			</div>
+		</fieldset>
+	);
+}
+
+function StorefrontColorField({
+	id,
+	label,
+	value,
+	onChange,
+}: {
+	id: string;
+	label: string;
+	value: string;
+	onChange: (value: string) => void;
+}) {
+	const colorInputValue = /^#[0-9a-f]{6}$/i.test(value) ? value : '#000000';
+	return (
+		<label htmlFor={id} className="text-sm font-semibold">
+			{label}
+			<span className="mt-2 flex items-center gap-2">
+				<input
+					id={id}
+					type="color"
+					value={colorInputValue}
+					onChange={(event) => onChange(event.target.value.toUpperCase())}
+					className="h-10 w-12 cursor-pointer rounded-ui border border-ui-border bg-surface p-1"
+				/>
+				<input
+					value={value}
+					onChange={(event) => onChange(event.target.value.toUpperCase())}
+					maxLength={7}
+					pattern="#[0-9A-Fa-f]{6}"
+					aria-label={`${label} hex value`}
+					className="ui-control min-w-0 font-mono uppercase"
+				/>
+			</span>
+		</label>
 	);
 }

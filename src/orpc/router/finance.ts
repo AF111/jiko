@@ -54,8 +54,7 @@ import {
 } from '#/lib/pagination';
 import { requirePermission } from '#/orpc/workspace';
 
-type ORPCContext = { headers: Headers };
-const procedure = os.$context<ORPCContext>();
+import { procedure } from '../server';
 
 const isoDateSchema = z
 	.string()
@@ -144,15 +143,18 @@ function requireAccessibleBranch(
 function expenseResult({
 	expense,
 	branchName,
+	branchDisabledAt,
 	createdByName,
 }: {
 	expense: typeof expenses.$inferSelect;
 	branchName: string;
+	branchDisabledAt: Date | null;
 	createdByName: string;
 }) {
 	return {
 		...expense,
 		branchName,
+		branchDisabled: Boolean(branchDisabledAt),
 		createdByName,
 		classification: expenseClassification(expense.category),
 	};
@@ -163,6 +165,7 @@ async function expenseDetails(id: string, branchIds: string[]) {
 		.select({
 			expense: expenses,
 			branchName: restaurants.name,
+			branchDisabledAt: restaurants.disabledAt,
 			createdByName: users.name,
 		})
 		.from(expenses)
@@ -227,7 +230,7 @@ export const listExpenses = procedure
 		const branchIds = accessibleScope(
 			input.scope,
 			workspace.activeBranch.id,
-			workspace.branches,
+			workspace.allBranches,
 		);
 		const baseConditions = [inArray(expenses.restaurantId, branchIds)];
 		if (input.search) {
@@ -269,6 +272,7 @@ export const listExpenses = procedure
 				.select({
 					expense: expenses,
 					branchName: restaurants.name,
+					branchDisabledAt: restaurants.disabledAt,
 					createdByName: users.name,
 				})
 				.from(expenses)
@@ -309,7 +313,7 @@ export const getExpense = procedure
 		const workspace = await requirePermission(context.headers, 'expenses');
 		const expense = await expenseDetails(
 			input.id,
-			workspace.branches.map((branch) => branch.id),
+			workspace.allBranches.map((branch) => branch.id),
 		);
 		if (!expense)
 			throw new ORPCError('NOT_FOUND', { message: 'Expense not found' });
@@ -431,7 +435,7 @@ const financialSelection = {
 	refunds: sum(orders.refundedAmount),
 	netCollected: sum(sql<number>`${orders.total} - ${orders.refundedAmount}`),
 	netTax: sum(
-		sql<number>`case when ${orders.total} <= 0 then 0 else round(${orders.taxAmount} * (${orders.total} - ${orders.refundedAmount}) / ${orders.total}) end`,
+		sql<number>`case when ${orders.total} <= 0 then 0 else round(1.0 * ${orders.taxAmount} * (${orders.total} - ${orders.refundedAmount}) / ${orders.total}) end`,
 	),
 	customersServed: sql<number>`count(distinct ${orders.customerId})`,
 	refundedOrders: sum(
@@ -473,9 +477,9 @@ export const report = procedure
 		const branchIds = accessibleScope(
 			input.scope,
 			workspace.activeBranch.id,
-			workspace.branches,
+			workspace.allBranches,
 		);
-		const selectedBranches = workspace.branches.filter((branch) =>
+		const selectedBranches = workspace.allBranches.filter((branch) =>
 			branchIds.includes(branch.id),
 		);
 		const range = resolvedIsoDateRange(input.from, input.to);
@@ -612,7 +616,7 @@ export const report = procedure
 						sql<number>`${orders.total} - ${orders.refundedAmount}`,
 					),
 					netTax: sum(
-						sql<number>`case when ${orders.total} <= 0 then 0 else round(${orders.taxAmount} * (${orders.total} - ${orders.refundedAmount}) / ${orders.total}) end`,
+						sql<number>`case when ${orders.total} <= 0 then 0 else round(1.0 * ${orders.taxAmount} * (${orders.total} - ${orders.refundedAmount}) / ${orders.total}) end`,
 					),
 				})
 				.from(orders)
@@ -708,7 +712,7 @@ export const report = procedure
 			db
 				.select({
 					cashierId: orders.cashierId,
-					cashierName: users.name,
+					cashierName: sql<string>`coalesce(${users.name}, 'Online / no cashier')`,
 					orders: count(),
 					grossSales: sum(orders.subtotal),
 					refunds: sum(orders.refundedAmount),
@@ -717,7 +721,7 @@ export const report = procedure
 					),
 				})
 				.from(orders)
-				.innerJoin(users, eq(users.id, orders.cashierId))
+				.leftJoin(users, eq(users.id, orders.cashierId))
 				.where(currentWhere)
 				.groupBy(orders.cashierId, users.name)
 				.orderBy(
@@ -747,6 +751,9 @@ export const report = procedure
 					name: orderLines.itemName,
 					quantity: sum(orderLines.quantity),
 					grossSales: sum(orderLines.lineTotal),
+					discounts: sum(
+						sql<number>`case when ${orders.subtotal} <= 0 then 0 else round(1.0 * ${orders.discountAmount} * ${orderLines.lineTotal} / ${orders.subtotal}) end`,
+					),
 					costOfGoodsSold: sum(
 						sql<number>`${orderLines.unitCost} * ${orderLines.quantity}`,
 					),
@@ -868,7 +875,7 @@ export const report = procedure
 						sql<number>`case when ${itemBranches.trackInventory} then ${itemBranches.stock} * ${items.costPrice} else 0 end`,
 					),
 					onlineItems: sum(
-						sql<number>`case when ${items.onlineOrderingEnabled} and ${items.isVisible} and ${items.isAvailable} then 1 else 0 end`,
+						sql<number>`case when ${items.onlineOrderingEnabled} and ${items.isVisible} and ${items.isAvailable} and not ${items.isOutOfStock} and ${itemBranches.isAvailable} then 1 else 0 end`,
 					),
 				})
 				.from(itemBranches)
@@ -1017,6 +1024,10 @@ export const report = procedure
 				onlineItems: 0,
 			},
 		);
+		const paymentNet = paymentRows.reduce(
+			(total, row) => total + reportNumber(row.net),
+			0,
+		);
 
 		return {
 			business: {
@@ -1061,6 +1072,11 @@ export const report = procedure
 				net: reportNumber(row.net),
 				allocations: reportNumber(row.allocations),
 			})),
+			paymentReconciliation: {
+				netPayments: paymentNet,
+				netCollected: summary.netCollected,
+				difference: paymentNet - summary.netCollected,
+			},
 			items: itemRows.map((row) => {
 				const refunded = itemRefunds.get(
 					reportItemKey(row.itemId, row.name),
@@ -1070,6 +1086,9 @@ export const report = procedure
 					returnedCostOfGoodsSold: 0,
 				};
 				const quantity = reportNumber(row.quantity);
+				const grossSales = reportNumber(row.grossSales);
+				const discounts = reportNumber(row.discounts);
+				const netSales = grossSales - discounts - refunded.amount;
 				const costOfGoodsSold = costOfGoodsSoldSummary(
 					row.costOfGoodsSold,
 					refunded.returnedCostOfGoodsSold,
@@ -1080,8 +1099,10 @@ export const report = procedure
 					quantity,
 					refundedQuantity: refunded.quantity,
 					netQuantity: Math.max(0, quantity - refunded.quantity),
-					grossSales: reportNumber(row.grossSales),
+					grossSales,
+					discounts,
 					refundedAmount: refunded.amount,
+					netSales,
 					grossCostOfGoodsSold: costOfGoodsSold.gross,
 					returnedCostOfGoodsSold: costOfGoodsSold.returned,
 					costOfGoodsSold: costOfGoodsSold.net,

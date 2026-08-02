@@ -127,7 +127,7 @@
 				"APP_ENV": "production",
 				"BETTER_AUTH_URL": "https://www.jiko.so",
 				"EMAIL_FROM": "no-reply@email.jiko.so",
-				"R2_PUBLIC_URL": "http://cdn.jiko.so",
+				"R2_PUBLIC_URL": "https://cdn.jiko.so",
 				"TURNSTILE_SITE_KEY": "0x4AAAAAAD_QdXgZLzjVgJjd"
 			},
 			"secrets": {

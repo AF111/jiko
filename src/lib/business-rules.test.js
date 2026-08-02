@@ -7,6 +7,7 @@ import {
 	customerIdentityKeys,
 	customerOrderCancellationAvailability,
 	datedOrderReference,
+	datedTerminalOrderReference,
 	expenseClassification,
 	fromMinorUnits,
 	includedTaxAmount,
@@ -21,6 +22,7 @@ import {
 	normalizeCustomerPhone,
 	orderDateUtc,
 	orderDisplayName,
+	orderQueueReference,
 	orderReference,
 	partialRefundState,
 	permissionsForRole,
@@ -942,8 +944,21 @@ describe('POS order rules', () => {
 		);
 	});
 
+	it('focuses terminal references on the terminal and daily sequence', () => {
+		assert.equal(orderQueueReference('260802-T02-005', 'ignored'), 'T02-005');
+		assert.equal(
+			orderQueueReference('260802-FRONT-DESK-125', 'ignored'),
+			'FRONT-DESK-125',
+		);
+		assert.equal(orderQueueReference('260802-0042', 'ignored'), '0042');
+	});
+
 	it('creates compact year-month-day queue references', () => {
 		assert.equal(datedOrderReference('2026-07-25', 42), '260725-0042');
+		assert.equal(
+			datedTerminalOrderReference('2026-07-25', 't01', 42),
+			'260725-T01-042',
+		);
 	});
 
 	it('tracks partial refunds without turning them into cancellations', () => {

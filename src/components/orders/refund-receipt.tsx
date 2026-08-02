@@ -1,5 +1,5 @@
 import { Check, Printer, RotateCcw, X } from 'lucide-react';
-import { orderDisplayName } from '#/lib/business-rules';
+import { orderQueueReference } from '#/lib/business-rules';
 import { m } from '#/paraglide/messages';
 
 export type RefundReceiptData = {
@@ -93,12 +93,15 @@ export function RefundReceiptContent({ data }: { data: RefundReceiptData }) {
 				<p className="mt-3 text-base font-black uppercase">
 					{m.refund_receipt()}
 				</p>
-				<p className="mt-1 font-mono text-xs font-bold">
+				<p className="mt-2 break-all font-mono text-2xl font-black tracking-tight">
+					{orderQueueReference(data.orderReference, '')}
+				</p>
+				<p className="mt-0.5 break-all font-mono text-[10px] font-bold tracking-wide text-neutral-500">
 					{data.orderReference}
 				</p>
-				<p className="text-xs">
-					{orderDisplayName(data.orderNumber, data.orderAlias)}
-				</p>
+				{data.orderAlias?.trim() && (
+					<p className="mt-1 text-xs font-bold">{data.orderAlias.trim()}</p>
+				)}
 			</div>
 			<div className="my-4 border-y border-dashed py-3">
 				{data.lines.length ? (

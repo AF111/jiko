@@ -47,8 +47,11 @@ import {
 	orderRefunds,
 	orders,
 	paymentIntents,
+	posDeviceActivationAttempts,
+	posDeviceRegistrations,
 	posRegisterReconciliations,
 	posRegisterSessions,
+	posTerminals,
 	restaurantMemberBranches,
 	restaurantMembers,
 	restaurants,
@@ -57,7 +60,7 @@ import {
 } from '#/db/schema';
 import {
 	configuredItemPricing,
-	datedOrderReference,
+	datedTerminalOrderReference,
 	includedTaxAmount,
 	isOrderFulfilled,
 	itemRefundAllocation,
@@ -99,10 +102,18 @@ import {
 	verifyDisplayPassword,
 } from '#/lib/display-token';
 import {
+	decryptTerminalActivationCode,
+	encryptTerminalActivationCode,
+} from '#/lib/terminal-activation-code';
+import {
+	nextTerminalCode,
+	parseTerminalDeviceInfo,
+} from '#/lib/terminal-device-info';
+import {
 	createDisplaySession,
 	requireDisplaySession,
 } from '#/lib/display-session.server';
-import { keyedHash } from '#/lib/customer-session.server';
+import { keyedHash, randomNumericCode } from '#/lib/customer-session.server';
 import { guardedInventoryDeduction } from '#/lib/inventory.server';
 import { createNotification } from '#/lib/notifications.server';
 import {
@@ -119,15 +130,77 @@ import {
 	paymentConfigurationsForMethod,
 } from '#/lib/payment-settings.server';
 import {
-	getAuthenticatedSession,
 	requireBranch,
 	requirePermission,
 	requireWorkspace,
 } from '#/orpc/workspace';
+import {
+	clearTerminalDeviceCookie,
+	currentTerminalDeviceRegistration,
+	issueTerminalDeviceRegistration,
+	requireTerminalDeviceRegistration,
+	setTerminalDeviceCookie,
+} from '#/lib/terminal-device.server';
 
 import { procedure, type ORPCContext } from '../server';
 
 const branchInput = z.object({ branchId: z.string().min(1).optional() });
+const terminalCodeSchema = z.string().trim().min(1).max(20);
+const terminalNameSchema = z.string().trim().min(1).max(80);
+const activationCodeSchema = z.string().trim().min(1).max(128);
+const terminalClientMetadataSchema = z.object({
+	timezone: z.string().trim().max(100).optional(),
+	language: z.string().trim().max(40).optional(),
+	screenWidth: z.number().int().positive().max(20_000).optional(),
+	screenHeight: z.number().int().positive().max(20_000).optional(),
+	pixelRatio: z.number().positive().max(20).optional(),
+	touchPoints: z.number().int().nonnegative().max(100).optional(),
+});
+const ACTIVATION_CODE_MILLISECONDS = 24 * 60 * 60 * 1_000;
+const ACTIVE_TERMINAL_ORDER_STATUSES = [
+	'held',
+	'open',
+	'settling',
+	'completed',
+] as const;
+
+function activationError(
+	code:
+		| 'INVALID_OR_EXPIRED_ACTIVATION_CODE'
+		| 'ACTIVATION_CODE_ALREADY_USED'
+		| 'TERMINAL_DISABLED'
+		| 'TERMINAL_ALREADY_ASSIGNED',
+	message: string,
+) {
+	return new ORPCError(
+		code === 'TERMINAL_DISABLED' ? 'FORBIDDEN' : 'BAD_REQUEST',
+		{ message, data: { code } },
+	);
+}
+
+async function createTerminalActivationCode() {
+	for (let attempt = 0; attempt < 5; attempt += 1) {
+		const value = randomNumericCode(12);
+		const hash = await keyedHash(value);
+		const existing = await db.query.posTerminals.findFirst({
+			where: eq(posTerminals.activationCodeHash, hash),
+			columns: { id: true },
+		});
+		if (!existing) return { value, hash };
+	}
+	throw new ORPCError('INTERNAL_SERVER_ERROR', {
+		message: 'Unable to generate an activation code',
+	});
+}
+
+function terminalActivationEncryptionSecret() {
+	const secret = env.BETTER_AUTH_SECRET;
+	if (!secret)
+		throw new ORPCError('INTERNAL_SERVER_ERROR', {
+			message: 'Terminal activation codes are not configured',
+		});
+	return secret;
+}
 const sessionInput = branchInput.extend({
 	sessionId: z.string().min(1),
 });
@@ -309,11 +382,19 @@ async function requireClosableRegister(
 
 async function requirePosOperator(headers: Headers, branchId?: string) {
 	const workspace = await requireBranch(headers, 'pos', branchId);
+	const registration = await requireTerminalDeviceRegistration({ headers });
+	if (
+		registration.terminal.restaurantId !== workspace.business.id ||
+		registration.terminal.branchId !== workspace.branch.id
+	)
+		throw new ORPCError('FORBIDDEN', {
+			message: 'This terminal is not assigned to the selected location',
+		});
 	if (!workspace.posOperatorAuthenticated)
 		throw new ORPCError('FORBIDDEN', {
 			message: 'Select a staff member and enter their PIN to use the register',
 		});
-	return workspace;
+	return { ...workspace, terminalRegistration: registration };
 }
 
 async function sessionMovements(sessionId: string) {
@@ -512,6 +593,7 @@ async function kitchenOrderBundle(order: typeof orders.$inferSelect) {
 	return {
 		id: bundle.id,
 		orderNumber: bundle.orderNumber,
+		orderRef: orderReference(bundle.orderRef, bundle.id),
 		alias: bundle.alias,
 		source: bundle.source,
 		type: bundle.type,
@@ -1098,6 +1180,511 @@ async function recordPayments({
 		});
 }
 
+export const deviceRegistration = procedure.handler(async ({ context }) => {
+	const workspace = await requireWorkspace(context.headers, {
+		allowPosLocked: true,
+		ignorePosActor: true,
+	});
+	const registration = await currentTerminalDeviceRegistration(context);
+	if (!registration.registered)
+		return {
+			...registration,
+			business: {
+				id: workspace.business.id,
+				name: workspace.business.name,
+				logoUrl: workspace.business.logoUrl,
+			},
+		};
+	if (registration.terminal.restaurantId !== workspace.business.id) {
+		clearTerminalDeviceCookie(context);
+		return {
+			registered: false as const,
+			reason: 'invalid' as const,
+			business: {
+				id: workspace.business.id,
+				name: workspace.business.name,
+				logoUrl: workspace.business.logoUrl,
+			},
+		};
+	}
+	return registration;
+});
+
+export const activateDeviceRegistration = procedure
+	.input(
+		z.object({
+			activationCode: activationCodeSchema,
+			device: terminalClientMetadataSchema.default({}),
+		}),
+	)
+	.handler(async ({ context, input }) => {
+		const workspace = await requireWorkspace(context.headers, {
+			allowPosLocked: true,
+			ignorePosActor: true,
+		});
+		const ipHash = await keyedHash(displayRequestIp(context.headers));
+		const cutoff = new Date(Date.now() - 15 * 60 * 1_000);
+		await db
+			.delete(posDeviceActivationAttempts)
+			.where(lt(posDeviceActivationAttempts.attemptedAt, cutoff));
+		const recent = await db
+			.select({ value: count() })
+			.from(posDeviceActivationAttempts)
+			.where(eq(posDeviceActivationAttempts.ipHash, ipHash));
+		if ((recent[0]?.value ?? 0) >= 10)
+			throw new ORPCError('TOO_MANY_REQUESTS', {
+				message: 'Too many attempts. Try again in 15 minutes',
+			});
+
+		const activationCodeHash = await keyedHash(input.activationCode);
+		const terminal = await db.query.posTerminals.findFirst({
+			where: eq(posTerminals.activationCodeHash, activationCodeHash),
+		});
+		if (
+			!terminal ||
+			terminal.deletedAt ||
+			terminal.restaurantId !== workspace.business.id
+		) {
+			await db.insert(posDeviceActivationAttempts).values({
+				id: ulid(),
+				ipHash,
+				attemptedAt: new Date(),
+			});
+			throw activationError(
+				'INVALID_OR_EXPIRED_ACTIVATION_CODE',
+				'Invalid or expired activation code.',
+			);
+		}
+		if (
+			!terminal.enabled ||
+			!workspace.branches.some((branch) => branch.id === terminal.branchId)
+		)
+			throw activationError(
+				'TERMINAL_DISABLED',
+				'This terminal is disabled. Ask an administrator for help.',
+			);
+		if (terminal.activationCodeUsedAt)
+			throw activationError(
+				'ACTIVATION_CODE_ALREADY_USED',
+				'This activation code has already been used.',
+			);
+		if (terminal.activationCodeExpiresAt <= new Date())
+			throw activationError(
+				'INVALID_OR_EXPIRED_ACTIVATION_CODE',
+				'Invalid or expired activation code.',
+			);
+		const existing = await db.query.posDeviceRegistrations.findFirst({
+			where: and(
+				eq(posDeviceRegistrations.terminalId, terminal.id),
+				isNull(posDeviceRegistrations.revokedAt),
+			),
+		});
+		if (existing)
+			throw activationError(
+				'TERMINAL_ALREADY_ASSIGNED',
+				'This terminal is already registered to another device. Ask an administrator to generate a replacement activation code.',
+			);
+
+		const device = parseTerminalDeviceInfo(
+			context.headers.get('user-agent') ?? '',
+			input.device,
+		);
+		const { registration, token } = await issueTerminalDeviceRegistration(
+			terminal.id,
+			device,
+			ipHash,
+		);
+		const usedAt = new Date();
+		try {
+			await db.batch([
+				db
+					.update(posTerminals)
+					.set({ activationCodeUsedAt: usedAt })
+					.where(
+						and(
+							eq(posTerminals.id, terminal.id),
+							eq(posTerminals.activationCodeHash, activationCodeHash),
+							isNull(posTerminals.activationCodeUsedAt),
+						),
+					),
+				db.insert(posDeviceRegistrations).values(registration),
+				db
+					.delete(posDeviceActivationAttempts)
+					.where(eq(posDeviceActivationAttempts.ipHash, ipHash)),
+			]);
+		} catch {
+			const latest = await db.query.posTerminals.findFirst({
+				where: eq(posTerminals.id, terminal.id),
+			});
+			if (latest?.activationCodeUsedAt)
+				throw activationError(
+					'ACTIVATION_CODE_ALREADY_USED',
+					'This activation code has already been used.',
+				);
+			throw new ORPCError('INTERNAL_SERVER_ERROR', {
+				message: 'Unable to activate this terminal. Try again.',
+			});
+		}
+		setTerminalDeviceCookie(context, token);
+		await writeAuditLogBestEffort({
+			restaurantId: workspace.business.id,
+			branchId: terminal.branchId,
+			actorUserId: workspace.authenticatedUser.id,
+			actorType: 'staff',
+			action: 'pos_terminal.activated',
+			entityType: 'pos_terminal',
+			entityId: terminal.id,
+			metadata: {
+				deviceType: device.deviceType,
+				platform: device.platform,
+				browser: device.browser,
+			},
+			headers: context.headers,
+		});
+		return {
+			registered: true as const,
+			terminal: {
+				id: terminal.id,
+				code: terminal.code,
+				name: terminal.name,
+			},
+		};
+	});
+
+export const listTerminals = procedure.handler(async ({ context }) => {
+	const workspace = await requirePermission(context.headers, 'settings');
+	const terminalRows = await db
+		.select()
+		.from(posTerminals)
+		.where(
+			and(
+				eq(posTerminals.restaurantId, workspace.business.id),
+				isNull(posTerminals.deletedAt),
+			),
+		)
+		.orderBy(asc(posTerminals.code));
+	const registrations = terminalRows.length
+		? await db
+				.select()
+				.from(posDeviceRegistrations)
+				.where(
+					inArray(
+						posDeviceRegistrations.terminalId,
+						terminalRows.map((terminal) => terminal.id),
+					),
+				)
+				.orderBy(desc(posDeviceRegistrations.createdAt))
+		: [];
+	const activeOrderCounts = terminalRows.length
+		? await db
+				.select({
+					terminalId: orders.terminalId,
+					value: count(),
+				})
+				.from(orders)
+				.where(
+					and(
+						inArray(
+							orders.terminalId,
+							terminalRows.map((terminal) => terminal.id),
+						),
+						inArray(orders.status, ACTIVE_TERMINAL_ORDER_STATUSES),
+					),
+				)
+				.groupBy(orders.terminalId)
+		: [];
+	return Promise.all(
+		terminalRows.map(async (terminal) => {
+			const registration = registrations.find(
+				(candidate) => candidate.terminalId === terminal.id,
+			);
+			let activationCode: string | null = null;
+			if (terminal.activationCodeCiphertext) {
+				try {
+					activationCode = await decryptTerminalActivationCode(
+						terminal.activationCodeCiphertext,
+						terminalActivationEncryptionSecret(),
+					);
+				} catch {
+					activationCode = null;
+				}
+			}
+			return {
+				id: terminal.id,
+				code: terminal.code,
+				name: terminal.name,
+				branchId: terminal.branchId,
+				branchName:
+					workspace.branches.find((branch) => branch.id === terminal.branchId)
+						?.name ?? 'Unavailable location',
+				enabled: terminal.enabled,
+				activationCode,
+				activationCodeAvailable:
+					!terminal.activationCodeUsedAt &&
+					terminal.activationCodeExpiresAt > new Date(),
+				activationCodeExpiresAt: terminal.activationCodeExpiresAt,
+				activationCodeUsedAt: terminal.activationCodeUsedAt,
+				activeOrderCount:
+					activeOrderCounts.find((row) => row.terminalId === terminal.id)
+						?.value ?? 0,
+				deviceRegistration: registration
+					? {
+							createdAt: registration.createdAt,
+							lastSeenAt: registration.lastSeenAt,
+							revokedAt: registration.revokedAt,
+							active:
+								!registration.revokedAt && registration.expiresAt > new Date(),
+							deviceType: registration.deviceType,
+							platform: registration.platform,
+							platformVersion: registration.platformVersion,
+							browser: registration.browser,
+							browserVersion: registration.browserVersion,
+							model: registration.model,
+							clientMetadata: registration.clientMetadata,
+						}
+					: null,
+			};
+		}),
+	);
+});
+
+export const createTerminal = procedure
+	.input(
+		z.object({
+			branchId: z.string().min(1),
+			code: terminalCodeSchema.optional(),
+			name: terminalNameSchema,
+		}),
+	)
+	.handler(async ({ context, input }) => {
+		const { branch, business, user } = await requireBranch(
+			context.headers,
+			'settings',
+			input.branchId,
+		);
+		const activationCode = await createTerminalActivationCode();
+		const activationCodeExpiresAt = new Date(
+			Date.now() + ACTIVATION_CODE_MILLISECONDS,
+		);
+		const activationCodeCiphertext = await encryptTerminalActivationCode(
+			activationCode.value,
+			terminalActivationEncryptionSecret(),
+		);
+		// Custom terminal codes are temporarily disabled. Keep accepting the field
+		// for client compatibility, but always allocate the next automatic code.
+		void input.code;
+		let terminal:
+			| {
+					id: string;
+					code: string;
+					name: string;
+					activationCodeExpiresAt: Date;
+			  }
+			| undefined;
+		for (let attempt = 0; attempt < 5 && !terminal; attempt += 1) {
+			const existingCodes = await db
+				.select({ code: posTerminals.code })
+				.from(posTerminals)
+				.where(eq(posTerminals.restaurantId, business.id));
+			const candidate = {
+				id: ulid(),
+				restaurantId: business.id,
+				branchId: branch.id,
+				createdById: user.id,
+				code: nextTerminalCode(existingCodes.map((row) => row.code)),
+				name: input.name,
+				activationCodeHash: activationCode.hash,
+				activationCodeCiphertext,
+				activationCodeExpiresAt,
+			};
+			try {
+				await db.insert(posTerminals).values(candidate);
+				terminal = candidate;
+			} catch {
+				// Another request may have allocated the same next code. Re-read and retry.
+			}
+		}
+		if (!terminal)
+			throw new ORPCError('CONFLICT', {
+				message: 'Unable to allocate the next terminal code. Try again.',
+			});
+		await writeAuditLogBestEffort({
+			restaurantId: business.id,
+			branchId: branch.id,
+			actorUserId: user.id,
+			actorType: 'staff',
+			action: 'pos_terminal.created',
+			entityType: 'pos_terminal',
+			entityId: terminal.id,
+			headers: context.headers,
+		});
+		return {
+			terminal: {
+				id: terminal.id,
+				code: terminal.code,
+				name: terminal.name,
+			},
+			activationCode: activationCode.value,
+			activationCodeExpiresAt,
+		};
+	});
+
+export const regenerateTerminalActivationCode = procedure
+	.input(z.object({ terminalId: z.string().min(1) }))
+	.handler(async ({ context, input }) => {
+		const workspace = await requirePermission(context.headers, 'settings');
+		const terminal = await db.query.posTerminals.findFirst({
+			where: and(
+				eq(posTerminals.id, input.terminalId),
+				eq(posTerminals.restaurantId, workspace.business.id),
+				isNull(posTerminals.deletedAt),
+			),
+		});
+		if (!terminal)
+			throw new ORPCError('NOT_FOUND', { message: 'Terminal not found' });
+		const activationCode = await createTerminalActivationCode();
+		const now = new Date();
+		const expiresAt = new Date(now.getTime() + ACTIVATION_CODE_MILLISECONDS);
+		const activationCodeCiphertext = await encryptTerminalActivationCode(
+			activationCode.value,
+			terminalActivationEncryptionSecret(),
+		);
+		await db.batch([
+			db
+				.update(posDeviceRegistrations)
+				.set({ revokedAt: now })
+				.where(
+					and(
+						eq(posDeviceRegistrations.terminalId, terminal.id),
+						isNull(posDeviceRegistrations.revokedAt),
+					),
+				),
+			db
+				.update(posTerminals)
+				.set({
+					activationCodeHash: activationCode.hash,
+					activationCodeCiphertext,
+					activationCodeExpiresAt: expiresAt,
+					activationCodeUsedAt: null,
+				})
+				.where(eq(posTerminals.id, terminal.id)),
+		]);
+		return {
+			activationCode: activationCode.value,
+			activationCodeExpiresAt: expiresAt,
+		};
+	});
+
+export const revokeTerminalRegistration = procedure
+	.input(z.object({ terminalId: z.string().min(1) }))
+	.handler(async ({ context, input }) => {
+		const workspace = await requirePermission(context.headers, 'settings');
+		const terminal = await db.query.posTerminals.findFirst({
+			where: and(
+				eq(posTerminals.id, input.terminalId),
+				eq(posTerminals.restaurantId, workspace.business.id),
+				isNull(posTerminals.deletedAt),
+			),
+		});
+		if (!terminal)
+			throw new ORPCError('NOT_FOUND', { message: 'Terminal not found' });
+		await db
+			.update(posDeviceRegistrations)
+			.set({ revokedAt: new Date() })
+			.where(
+				and(
+					eq(posDeviceRegistrations.terminalId, terminal.id),
+					isNull(posDeviceRegistrations.revokedAt),
+				),
+			);
+		return { revoked: true as const };
+	});
+
+export const updateTerminal = procedure
+	.input(
+		z
+			.object({
+				terminalId: z.string().min(1),
+				enabled: z.boolean().optional(),
+				code: terminalCodeSchema.optional(),
+				name: terminalNameSchema.optional(),
+			})
+			.refine(
+				(input) =>
+					input.enabled !== undefined ||
+					input.code !== undefined ||
+					input.name !== undefined,
+				{ message: 'Provide a terminal field to update' },
+			),
+	)
+	.handler(async ({ context, input }) => {
+		const workspace = await requirePermission(context.headers, 'settings');
+		// Custom terminal-code updates are temporarily disabled. The field remains
+		// in the contract for compatibility, but is deliberately not persisted.
+		void input.code;
+		const terminalUpdates = {
+			...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+			...(input.name ? { name: input.name } : {}),
+		};
+		const terminalWhere = and(
+			eq(posTerminals.id, input.terminalId),
+			eq(posTerminals.restaurantId, workspace.business.id),
+			isNull(posTerminals.deletedAt),
+		);
+		const updated = Object.keys(terminalUpdates).length
+			? await db
+					.update(posTerminals)
+					.set(terminalUpdates)
+					.where(terminalWhere)
+					.returning({ id: posTerminals.id })
+			: await db
+					.select({ id: posTerminals.id })
+					.from(posTerminals)
+					.where(terminalWhere)
+					.limit(1);
+		if (!updated.length)
+			throw new ORPCError('NOT_FOUND', { message: 'Terminal not found' });
+		return { updated: true as const };
+	});
+
+export const deleteTerminal = procedure
+	.input(z.object({ terminalId: z.string().min(1) }))
+	.handler(async ({ context, input }) => {
+		const workspace = await requirePermission(context.headers, 'settings');
+		const deleted = await db
+			.delete(posTerminals)
+			.where(
+				and(
+					eq(posTerminals.id, input.terminalId),
+					eq(posTerminals.restaurantId, workspace.business.id),
+					isNull(posTerminals.deletedAt),
+					sql`not exists (
+						select 1 from ${orders}
+						where ${orders.terminalId} = ${posTerminals.id}
+						and ${orders.status} in ('held', 'open', 'settling', 'completed')
+					)`,
+				),
+			)
+			.returning({ id: posTerminals.id });
+		if (deleted.length)
+			return { deleted: true as const, disabled: false as const };
+		const terminal = await db.query.posTerminals.findFirst({
+			where: and(
+				eq(posTerminals.id, input.terminalId),
+				eq(posTerminals.restaurantId, workspace.business.id),
+				isNull(posTerminals.deletedAt),
+			),
+			columns: { id: true },
+		});
+		if (!terminal)
+			throw new ORPCError('NOT_FOUND', { message: 'Terminal not found' });
+		await db
+			.update(posTerminals)
+			.set({ enabled: false })
+			.where(eq(posTerminals.id, terminal.id));
+		return { deleted: false as const, disabled: true as const };
+	});
+
 export const lockPosSession = procedure.handler(async ({ context }) => {
 	let userId: string | undefined;
 	try {
@@ -1251,7 +1838,7 @@ async function posStaffForBranch(
 export const unlockOrSwitchPosSession = procedure
 	.input(
 		z.object({
-			mode: z.enum(['pos', 'backoffice']),
+			mode: z.literal('pos'),
 			userId: z.string().min(1).optional(),
 			pin: posPinSchema,
 			branchId: z.string().min(1),
@@ -1259,13 +1846,19 @@ export const unlockOrSwitchPosSession = procedure
 		}),
 	)
 	.handler(async ({ context, input }) => {
-		const authenticatedSession = await getAuthenticatedSession(context.headers);
 		const workspace = await requireWorkspace(context.headers, {
 			allowPosLocked: true,
 			ignorePosActor: true,
 		});
+		const registration = await requireTerminalDeviceRegistration(context);
+		if (registration.terminal.restaurantId !== workspace.business.id)
+			throw new ORPCError('FORBIDDEN', {
+				message: 'This terminal is assigned to another workspace',
+			});
 		const branch = workspace.branches.find(
-			(candidate) => candidate.id === input.branchId,
+			(candidate) =>
+				candidate.id === input.branchId &&
+				candidate.id === registration.terminal.branchId,
 		);
 		if (!branch)
 			throw new ORPCError('NOT_FOUND', {
@@ -1275,8 +1868,8 @@ export const unlockOrSwitchPosSession = procedure
 		const now = new Date();
 		const sessionRow = await db.query.sessions.findFirst({
 			where: and(
-				eq(sessions.id, authenticatedSession.session.id),
-				eq(sessions.userId, authenticatedSession.user.id),
+				eq(sessions.id, workspace.session.id),
+				eq(sessions.userId, workspace.authenticatedUser.id),
 			),
 		});
 		if (!sessionRow)
@@ -1298,73 +1891,12 @@ export const unlockOrSwitchPosSession = procedure
 			});
 		}
 
-		if (input.mode === 'backoffice') {
-			if (!authenticatedSession.session.posLocked)
-				throw new ORPCError('BAD_REQUEST', {
-					message: 'Backoffice access is already unlocked',
-				});
-			const authenticatedUser = await db.query.users.findFirst({
-				where: eq(users.id, authenticatedSession.user.id),
-			});
-			if (input.pin !== authenticatedUser?.posPin) {
-				const blocked = await recordPosPinFailure(sessionRow, now);
-				console.warn('[Jiko] Backoffice PIN verification failed', {
-					sessionId: sessionRow.id,
-					userId: authenticatedSession.user.id,
-					blocked,
-				});
-				await writeAuditLogBestEffort({
-					restaurantId: workspace.business.id,
-					branchId: branch.id,
-					actorUserId: authenticatedSession.user.id,
-					actorType: 'staff',
-					action: 'pos_pin.verification_failed',
-					entityType: 'session',
-					entityId: sessionRow.id,
-					metadata: { mode: 'backoffice', blocked },
-					headers: context.headers,
-				});
-				throw new ORPCError(blocked ? 'TOO_MANY_REQUESTS' : 'BAD_REQUEST', {
-					message: blocked
-						? 'Too many incorrect attempts. Try again in 5 minutes'
-						: 'Incorrect manager PIN',
-				});
-			}
-			await db
-				.update(sessions)
-				.set({
-					posLocked: false,
-					posActorUserId: null,
-					posLockedAt: null,
-					posUnlockFailures: 0,
-					posUnlockBlockedUntil: null,
-				})
-				.where(eq(sessions.id, sessionRow.id));
-			await writeAuditLogBestEffort({
-				restaurantId: workspace.business.id,
-				branchId: branch.id,
-				actorUserId: authenticatedSession.user.id,
-				actorType: 'staff',
-				action: 'backoffice.unlocked',
-				entityType: 'session',
-				entityId: sessionRow.id,
-				headers: context.headers,
-			});
-			return {
-				mode: 'backoffice' as const,
-				actor: {
-					id: authenticatedSession.user.id,
-					name: authenticatedSession.user.name,
-				},
-			};
-		}
-
 		if (!input.userId) {
 			const blocked = await recordPosPinFailure(sessionRow, now);
 			await writeAuditLogBestEffort({
 				restaurantId: workspace.business.id,
 				branchId: branch.id,
-				actorUserId: authenticatedSession.user.id,
+				actorUserId: workspace.authenticatedUser.id,
 				actorType: 'staff',
 				action: 'pos_pin.verification_failed',
 				entityType: 'session',
@@ -1395,7 +1927,7 @@ export const unlockOrSwitchPosSession = procedure
 				.set({ lastAccessBranchId: branch.id })
 				.where(
 					inArray(users.id, [
-						authenticatedSession.user.id,
+						workspace.authenticatedUser.id,
 						matchedOperator.userId,
 					]),
 				);
@@ -1460,7 +1992,7 @@ export const unlockOrSwitchPosSession = procedure
 		await writeAuditLogBestEffort({
 			restaurantId: workspace.business.id,
 			branchId: branch.id,
-			actorUserId: authenticatedSession.user.id,
+			actorUserId: workspace.authenticatedUser.id,
 			actorType: 'staff',
 			action: 'pos_pin.verification_failed',
 			entityType: 'session',
@@ -1486,7 +2018,13 @@ export const bootstrap = procedure
 		}),
 	)
 	.handler(async ({ context, input }) => {
+		const terminalRegistration =
+			await requireTerminalDeviceRegistration(context);
 		const workspace = await requirePermission(context.headers, 'pos');
+		if (terminalRegistration.terminal.restaurantId !== workspace.business.id)
+			throw new ORPCError('FORBIDDEN', {
+				message: 'This terminal is assigned to another workspace',
+			});
 		const operatorAuthenticated = workspace.posOperatorAuthenticated;
 		const activeSessionId = operatorAuthenticated ? input.sessionId : undefined;
 		let register = activeSessionId
@@ -1498,15 +2036,11 @@ export const bootstrap = procedure
 					),
 				})
 			: null;
-		const branch = activeSessionId
-			? workspace.branches.find(
-					(candidate) => candidate.id === register?.restaurantId,
-				)
-			: input.branchId
-				? workspace.branches.find(
-						(candidate) => candidate.id === input.branchId,
-					)
-				: workspace.activeBranch;
+		const branch = workspace.branches.find(
+			(candidate) =>
+				candidate.id === terminalRegistration.terminal.branchId &&
+				(!activeSessionId || candidate.id === register?.restaurantId),
+		);
 		if (!branch)
 			throw new Error(
 				input.sessionId
@@ -1609,6 +2143,11 @@ export const bootstrap = procedure
 			branch.id,
 		);
 		return {
+			terminal: {
+				id: terminalRegistration.terminal.id,
+				code: terminalRegistration.terminal.code,
+				name: terminalRegistration.terminal.name,
+			},
 			business: {
 				id: business.id,
 				name: business.name,
@@ -2253,10 +2792,8 @@ export const closeRegister = procedure
 export const saveOrder = procedure
 	.input(saveOrderInput)
 	.handler(async ({ context, input }) => {
-		const { branch, user, business } = await requirePosOperator(
-			context.headers,
-			input.branchId,
-		);
+		const { branch, user, business, terminalRegistration } =
+			await requirePosOperator(context.headers, input.branchId);
 		const register = await requireOpenRegister(
 			branch,
 			user.id,
@@ -2346,12 +2883,18 @@ export const saveOrder = procedure
 		const orderNumber =
 			existing?.orderNumber ?? (await nextOrderNumber(branch.id, orderDate));
 		const orderRef =
-			existing?.orderRef ?? datedOrderReference(orderDate, orderNumber);
+			existing?.orderRef ??
+			datedTerminalOrderReference(
+				orderDate,
+				terminalRegistration.terminal.code,
+				orderNumber,
+			);
 		const committing = input.action !== 'hold';
 		const orderValues = {
 			restaurantId: branch.id,
 			cashierId: user.id,
 			registerSessionId: register?.id ?? null,
+			terminalId: existing?.terminalId ?? terminalRegistration.terminal.id,
 			customerId: input.customerId,
 			floorId: input.type === 'dine_in' ? input.floorId : null,
 			tableId: input.type === 'dine_in' ? input.tableId : null,
@@ -3908,6 +4451,7 @@ export const displayData = procedure
 			.select({
 				id: orders.id,
 				orderNumber: orders.orderNumber,
+				orderRef: orders.orderRef,
 				alias: orders.alias,
 				kitchenStatus: orders.kitchenStatus,
 				sentAt: orders.sentAt,
@@ -5168,6 +5712,14 @@ export const listDiningSetup = procedure
 	});
 
 export const posRouter = {
+	deviceRegistration,
+	activateDeviceRegistration,
+	listTerminals,
+	createTerminal,
+	regenerateTerminalActivationCode,
+	revokeTerminalRegistration,
+	updateTerminal,
+	deleteTerminal,
 	lockPosSession,
 	unlockOrSwitchPosSession,
 	bootstrap,

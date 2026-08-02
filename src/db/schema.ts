@@ -759,6 +759,113 @@ export const posRegisterSessions = sqliteTable(
 	],
 );
 
+export const posTerminals = sqliteTable(
+	'pos_terminals',
+	{
+		id: primaryKey(),
+		restaurantId: text('restaurant_id')
+			.notNull()
+			.references(() => restaurants.id, { onDelete: 'cascade' }),
+		branchId: text('branch_id')
+			.notNull()
+			.references(() => restaurants.id, { onDelete: 'cascade' }),
+		createdById: text('created_by_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'restrict' }),
+		code: text('code').notNull(),
+		name: text('name').notNull(),
+		enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+		activationCodeHash: text('activation_code_hash').notNull(),
+		activationCodeCiphertext: text('activation_code_ciphertext'),
+		activationCodeExpiresAt: integer('activation_code_expires_at', {
+			mode: 'timestamp_ms',
+		}).notNull(),
+		activationCodeUsedAt: integer('activation_code_used_at', {
+			mode: 'timestamp_ms',
+		}),
+		deletedAt: integer('deleted_at', { mode: 'timestamp_ms' }),
+		createdAt: integer('created_at', { mode: 'timestamp_ms' })
+			.notNull()
+			.default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+		updatedAt: integer('updated_at', { mode: 'timestamp_ms' })
+			.notNull()
+			.default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+			.$onUpdate(() => new Date()),
+	},
+	(table) => [
+		uniqueIndex('pos_terminals_activation_code_hash_unique').on(
+			table.activationCodeHash,
+		),
+		uniqueIndex('pos_terminals_restaurant_code_unique').on(
+			table.restaurantId,
+			sql`lower(trim(${table.code}))`,
+		),
+		index('pos_terminals_branch_idx').on(table.branchId),
+	],
+);
+
+export const posDeviceRegistrations = sqliteTable(
+	'pos_device_registrations',
+	{
+		id: primaryKey(),
+		terminalId: text('terminal_id')
+			.notNull()
+			.references(() => posTerminals.id, { onDelete: 'cascade' }),
+		tokenHash: text('token_hash').notNull(),
+		createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+		lastSeenAt: integer('last_seen_at', { mode: 'timestamp_ms' }).notNull(),
+		expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
+		revokedAt: integer('revoked_at', { mode: 'timestamp_ms' }),
+		deviceType: text('device_type', {
+			enum: ['desktop', 'tablet', 'mobile', 'unknown'],
+		})
+			.notNull()
+			.default('unknown'),
+		platform: text('platform').notNull().default('Unknown'),
+		platformVersion: text('platform_version').notNull().default(''),
+		browser: text('browser').notNull().default('Unknown'),
+		browserVersion: text('browser_version').notNull().default(''),
+		model: text('model').notNull().default(''),
+		userAgent: text('user_agent').notNull().default(''),
+		clientIpHash: text('client_ip_hash').notNull().default(''),
+		clientMetadata: text('client_metadata', { mode: 'json' })
+			.$type<{
+				timezone?: string;
+				language?: string;
+				screenWidth?: number;
+				screenHeight?: number;
+				pixelRatio?: number;
+				touchPoints?: number;
+			}>()
+			.notNull()
+			.default(sql`'{}'`),
+	},
+	(table) => [
+		uniqueIndex('pos_device_registrations_token_hash_unique').on(
+			table.tokenHash,
+		),
+		uniqueIndex('pos_device_registrations_terminal_active_unique')
+			.on(table.terminalId)
+			.where(sql`${table.revokedAt} is null`),
+		index('pos_device_registrations_expiry_idx').on(table.expiresAt),
+	],
+);
+
+export const posDeviceActivationAttempts = sqliteTable(
+	'pos_device_activation_attempts',
+	{
+		id: primaryKey(),
+		ipHash: text('ip_hash').notNull(),
+		attemptedAt: integer('attempted_at', { mode: 'timestamp_ms' }).notNull(),
+	},
+	(table) => [
+		index('pos_device_activation_attempts_ip_time_idx').on(
+			table.ipHash,
+			table.attemptedAt,
+		),
+	],
+);
+
 export const posRegisterReconciliations = sqliteTable(
 	'pos_register_reconciliations',
 	{
@@ -831,6 +938,9 @@ export const orders = sqliteTable(
 			() => posRegisterSessions.id,
 			{ onDelete: 'set null' },
 		),
+		terminalId: text('terminal_id').references(() => posTerminals.id, {
+			onDelete: 'set null',
+		}),
 		customerId: text('customer_id').references(() => customers.id, {
 			onDelete: 'set null',
 		}),
@@ -914,6 +1024,7 @@ export const orders = sqliteTable(
 		),
 		index('orders_branch_status_idx').on(table.restaurantId, table.status),
 		index('orders_cashier_idx').on(table.cashierId),
+		index('orders_terminal_idx').on(table.terminalId),
 		index('orders_customer_idx').on(table.customerId),
 	],
 );

@@ -60,7 +60,7 @@ async function requireUser() {
 	if (!session?.user) throw new Error('Unauthorized');
 	if (session.session.posLocked) {
 		throw new Error(
-			'This session is locked to the POS. Enter your PIN at the POS to restore backoffice access.',
+			'This session is locked to the POS. Sign in again to restore backoffice access.',
 		);
 	}
 	return session.user;

@@ -24,6 +24,7 @@ import {
 	MapPin,
 	Menu,
 	MonitorUp,
+	MonitorSmartphone,
 	ScrollText,
 	Settings,
 	ShoppingCart,
@@ -528,6 +529,13 @@ function SettingsNavigation({
 						onClick={onNavigate}
 					/>
 					<SettingsLink
+						to="/dashboard/settings/pos-devices"
+						icon={MonitorSmartphone}
+						label={m.pos_devices()}
+						compact={compact}
+						onClick={onNavigate}
+					/>
+					<SettingsLink
 						to="/dashboard/settings/support"
 						icon={Headphones}
 						label={m.support_channels()}
@@ -546,6 +554,7 @@ type SettingsPath =
 	| '/dashboard/settings/payments'
 	| '/dashboard/settings/loyalty'
 	| '/dashboard/settings/display-links'
+	| '/dashboard/settings/pos-devices'
 	| '/dashboard/settings/support';
 
 function SettingsLink({

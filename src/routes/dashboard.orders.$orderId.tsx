@@ -34,6 +34,7 @@ import {
 	itemRefundAllocation,
 	isOrderLocked,
 	orderDisplayName,
+	orderQueueReference,
 	orderReference,
 } from '#/lib/business-rules';
 import { errorMessage } from '#/lib/errors';
@@ -1221,12 +1222,15 @@ function OrderReceipt({
 						{data.business.receiptHeader}
 					</p>
 				)}
-				<p className="mt-2 text-lg font-black">
-					{orderDisplayName(order.orderNumber, order.alias)}
+				<p className="mt-2 break-all font-mono text-2xl font-black tracking-tight">
+					{orderQueueReference(order.orderRef, order.id)}
 				</p>
-				<p className="mt-1 font-mono text-[10px] font-bold tracking-wide">
-					{m.order_reference()}: {orderReference(order.orderRef, order.id)}
+				<p className="mt-0.5 break-all font-mono text-[10px] font-bold tracking-wide text-neutral-500">
+					{orderReference(order.orderRef, order.id)}
 				</p>
+				{order.alias?.trim() && (
+					<p className="mt-1 text-xs font-bold">{order.alias.trim()}</p>
+				)}
 				<p className="text-xs">
 					{new Date(order.createdAt).toLocaleString()} · {order.cashier?.name}
 				</p>

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { DisplayHeader } from '#/components/display-header';
+import { orderQueueReference } from '#/lib/business-rules';
 import { playPosFeedback } from '#/lib/pos-feedback';
 import { orpc, type client as orpcClient } from '#/orpc/client';
 import { m } from '#/paraglide/messages';
@@ -395,7 +396,12 @@ function DisplayColumn({
 	title: string;
 	hint: string;
 	icon: React.ReactNode;
-	orders: Array<{ id: string; orderNumber: number; alias: string | null }>;
+	orders: Array<{
+		id: string;
+		orderNumber: number;
+		orderRef: string | null;
+		alias: string | null;
+	}>;
 	tone: 'preparing' | 'ready';
 }) {
 	const ready = tone === 'ready';
@@ -428,8 +434,10 @@ function DisplayColumn({
 			{orders.length ? (
 				<div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
 					{orders.map((order) => {
-						const label =
-							order.alias?.trim() || String(order.orderNumber).padStart(3, '0');
+						const alias = order.alias?.trim();
+						const reference =
+							order.orderRef ?? String(order.orderNumber).padStart(3, '0');
+						const queueReference = orderQueueReference(reference, order.id);
 						return (
 							<div
 								key={order.id}
@@ -445,9 +453,21 @@ function DisplayColumn({
 										size={16}
 									/>
 								)}
-								<span className="px-2 text-2xl font-black tracking-tight sm:text-3xl">
-									#{label}
-								</span>
+								<div className="min-w-0 px-2">
+									<span className="block break-all font-mono text-2xl font-black tracking-tight sm:text-3xl">
+										{queueReference}
+									</span>
+									{queueReference !== reference && (
+										<span className="mt-1 block break-all font-mono text-[10px] font-bold opacity-55">
+											{reference}
+										</span>
+									)}
+									{alias && (
+										<span className="mt-1 block truncate text-xs font-bold opacity-65">
+											{alias}
+										</span>
+									)}
+								</div>
 							</div>
 						);
 					})}

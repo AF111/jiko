@@ -10,8 +10,10 @@ import {
 	Outlet,
 	redirect,
 	useNavigate,
+	useRouter,
 } from '@tanstack/react-router';
 import {
+	AlertTriangle,
 	Armchair,
 	ArrowLeft,
 	Ban,
@@ -23,15 +25,18 @@ import {
 	Clock3,
 	CreditCard,
 	History,
+	KeyRound,
 	LoaderCircle,
 	LockKeyhole,
 	MapPin,
+	Mail,
 	Minus,
 	Pause,
 	Pencil,
 	Plus,
 	Printer,
 	ReceiptText,
+	RefreshCw,
 	RotateCcw,
 	Search,
 	ShieldCheck,
@@ -44,7 +49,9 @@ import {
 	VolumeX,
 	X,
 } from 'lucide-react';
+import type { TurnstileInstance } from '@marsidev/react-turnstile';
 import { useEffect, useRef, useState } from 'react';
+import { authClient } from '#/auth/auth-client';
 import { DeleteConfirmDialog } from '#/components/admin/delete-confirm-dialog';
 import { PosOrderNotificationListener } from '#/components/admin/notification-center';
 import { RefundItemSelector } from '#/components/orders/refund-item-selector';
@@ -55,10 +62,12 @@ import {
 	type RefundReceiptData,
 } from '#/components/orders/refund-receipt';
 import { getSessionUser } from '#/data/restaurants.functions';
+import { getTurnstileConfig } from '#/data/turnstile.functions';
+import { HumanVerification } from '#/components/system/human-verification';
 import {
 	configuredItemPricing,
 	itemRefundAllocation,
-	orderDisplayName,
+	orderQueueReference,
 	orderReference,
 	posOrderTotals,
 	preferredPosPaymentKey,
@@ -66,6 +75,14 @@ import {
 import { type LocalizedText, localizedText } from '#/lib/localized-text';
 import { openingStateAt } from '#/lib/opening-hours';
 import { initializePosAudio, playPosFeedback } from '#/lib/pos-feedback';
+import {
+	canSubmitActivation,
+	canSubmitCashierLogin,
+	registeredTerminalIdentity,
+	terminalActivationErrorCode,
+	type TerminalRegistrationStatus,
+} from '#/lib/pos-device-registration';
+import { browserTerminalClientMetadata } from '#/lib/terminal-device-info';
 import { orpc, type client as orpcClient } from '#/orpc/client';
 import { m } from '#/paraglide/messages';
 import { getLocale } from '#/paraglide/runtime';
@@ -74,6 +91,7 @@ export const Route = createFileRoute('/pos')({
 	beforeLoad: async () => {
 		if (!(await getSessionUser())) throw redirect({ to: '/login' });
 	},
+	loader: () => getTurnstileConfig(),
 	component: PosLayout,
 });
 
@@ -122,19 +140,230 @@ function PosLayout() {
 	return <Outlet />;
 }
 
+function TerminalCheckingScreen() {
+	return (
+		<main className="grid min-h-screen place-items-center bg-canvas px-5 text-foreground">
+			<output className="block text-center text-brand">
+				<LoaderCircle className="mx-auto animate-spin" size={32} />
+				<p className="mt-3 text-sm font-bold text-muted">
+					{m.verifying_terminal()}
+				</p>
+			</output>
+		</main>
+	);
+}
+
+function TerminalRegistrationErrorScreen({
+	retrying,
+	onRetry,
+}: {
+	retrying: boolean;
+	onRetry: () => void;
+}) {
+	return (
+		<main className="grid min-h-screen place-items-center bg-canvas px-5 text-foreground">
+			<section className="w-full max-w-md rounded-ui border border-ui-border bg-surface p-8 text-center shadow-xl shadow-black/5">
+				<AlertTriangle className="mx-auto text-accent" size={32} />
+				<h1 className="mt-4 text-xl font-black">
+					{m.unable_verify_terminal()}
+				</h1>
+				<p className="mt-2 text-sm leading-6 text-muted">
+					{m.unable_verify_terminal_hint()}
+				</p>
+				<button
+					type="button"
+					disabled={retrying}
+					onClick={onRetry}
+					className="ui-button ui-button--primary mt-6 h-12 w-full"
+				>
+					<RefreshCw size={17} className={retrying ? 'animate-spin' : ''} />
+					{retrying ? m.verifying_terminal() : m.try_again()}
+				</button>
+			</section>
+		</main>
+	);
+}
+
+function activationErrorMessage(
+	code: ReturnType<typeof terminalActivationErrorCode>,
+) {
+	if (code === 'TERMINAL_ALREADY_ASSIGNED')
+		return m.terminal_already_assigned_error();
+	if (code === 'TERMINAL_DISABLED') return m.terminal_disabled_error();
+	if (code === 'ACTIVATION_CODE_ALREADY_USED')
+		return m.activation_code_used_error();
+	if (code === 'INVALID_OR_EXPIRED_ACTIVATION_CODE')
+		return m.invalid_activation_code_error();
+	return m.unable_activate_terminal();
+}
+
+function PosRestaurantLogo({
+	name,
+	logoUrl,
+	size,
+}: {
+	name: string;
+	logoUrl: string | null;
+	size: 'activation' | 'lock';
+}) {
+	const sizeClass = size === 'activation' ? 'size-20' : 'size-12';
+	const className = `mx-auto ${sizeClass} rounded-ui border border-neutral-200 bg-white object-contain p-1`;
+	if (!logoUrl)
+		return <img src="/favicon.svg" alt="Jiko logo" className={className} />;
+	return (
+		<ResponsiveImage
+			src={logoUrl}
+			imageSlot="logo-medium"
+			alt={`${name} logo`}
+			className={className}
+			onError={(event) => {
+				if (event.currentTarget.dataset.fallbackLogo === 'true') return;
+				event.currentTarget.dataset.fallbackLogo = 'true';
+				event.currentTarget.srcset = '';
+				event.currentTarget.src = '/favicon.svg';
+				event.currentTarget.alt = 'Jiko logo';
+			}}
+		/>
+	);
+}
+
+function TerminalActivationScreen({
+	business,
+	reason,
+	pending,
+	error,
+	onSubmit,
+}: {
+	business: { name: string; logoUrl: string | null };
+	reason: 'missing' | 'invalid' | 'revoked' | 'disabled';
+	pending: boolean;
+	error: ReturnType<typeof terminalActivationErrorCode> | null;
+	onSubmit: (activationCode: string) => Promise<void>;
+}) {
+	const [activationCode, setActivationCode] = useState('');
+	const [unexpectedError, setUnexpectedError] = useState(false);
+	const submit = async () => {
+		if (!canSubmitActivation(activationCode, pending)) return;
+		setUnexpectedError(false);
+		try {
+			await onSubmit(activationCode.trim());
+		} catch {
+			setUnexpectedError(true);
+		}
+	};
+	const reasonMessage =
+		reason === 'revoked'
+			? m.terminal_registration_revoked()
+			: reason === 'disabled'
+				? m.terminal_disabled_error()
+				: null;
+	return (
+		<main className="grid min-h-screen place-items-center bg-secondary px-4 py-6 text-neutral-900 sm:px-6">
+			<section className="w-full max-w-md overflow-hidden rounded-ui border border-white/30 bg-white/95 shadow-2xl backdrop-blur-xl">
+				<div className="border-b border-neutral-200 px-6 py-7 text-center">
+					<PosRestaurantLogo
+						name={business.name}
+						logoUrl={business.logoUrl}
+						size="activation"
+					/>
+					<p className="mt-3 truncate text-sm font-black">{business.name}</p>
+				</div>
+				<div className="p-6">
+					<div className="flex items-start gap-3">
+						<span className="grid size-11 shrink-0 place-items-center rounded-ui bg-brand text-white">
+							<KeyRound size={20} />
+						</span>
+						<div>
+							<h1 className="text-xl font-black">
+								{m.activate_this_terminal()}
+							</h1>
+							<p className="mt-1 text-sm leading-6 text-neutral-500">
+								{m.activate_terminal_description()}
+							</p>
+						</div>
+					</div>
+					<form
+						onSubmit={(event) => {
+							event.preventDefault();
+							void submit();
+						}}
+						className="mt-6 space-y-4"
+					>
+						<label className="block text-sm font-bold">
+							{m.activation_code()}
+							<input
+								autoFocus
+								autoComplete="off"
+								autoCapitalize="none"
+								spellCheck={false}
+								disabled={pending}
+								value={activationCode}
+								onChange={(event) => setActivationCode(event.target.value)}
+								aria-invalid={Boolean(error || unexpectedError)}
+								aria-describedby="terminal-activation-feedback"
+								className="ui-control mt-2 h-14 text-center font-mono text-lg font-black tracking-wider"
+							/>
+						</label>
+						{(error || unexpectedError || reasonMessage) && (
+							<p
+								id="terminal-activation-feedback"
+								role="alert"
+								className="rounded-ui border border-accent/30 bg-danger-tint p-3 text-sm font-semibold text-neutral-800"
+							>
+								{error
+									? activationErrorMessage(error)
+									: unexpectedError
+										? m.unable_activate_terminal()
+										: reasonMessage}
+							</p>
+						)}
+						<button
+							type="submit"
+							disabled={!canSubmitActivation(activationCode, pending)}
+							className="ui-button ui-button--primary h-12 w-full"
+						>
+							{pending && <LoaderCircle className="animate-spin" size={17} />}
+							{pending ? m.activating_terminal() : m.activate_terminal()}
+						</button>
+					</form>
+				</div>
+			</section>
+		</main>
+	);
+}
+
 export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 	const navigate = useNavigate();
+	const router = useRouter();
+	const { siteKey } = Route.useLoaderData();
 	const queryClient = useQueryClient();
-	const [selectedBranchId, setSelectedBranchId] = useState<string>();
-	const query = useQuery(
-		orpc.pos.bootstrap.queryOptions({
+	const registrationQuery = useQuery({
+		...orpc.pos.deviceRegistration.queryOptions(),
+		retry: false,
+		refetchInterval: 60_000,
+	});
+	const activateTerminal = useMutation(
+		orpc.pos.activateDeviceRegistration.mutationOptions(),
+	);
+	const registrationStatus: TerminalRegistrationStatus =
+		registrationQuery.isPending
+			? 'checking'
+			: registrationQuery.isError
+				? 'error'
+				: activateTerminal.isPending
+					? 'activating'
+					: registrationQuery.data.registered
+						? 'registered'
+						: 'unregistered';
+	const query = useQuery({
+		...orpc.pos.bootstrap.queryOptions({
 			input: {
-				branchId: sessionId ? undefined : selectedBranchId,
 				sessionId,
 			},
 		}),
-	);
-	const branchId = query.data?.branch.id ?? selectedBranchId;
+		enabled: registrationStatus === 'registered',
+	});
+	const branchId = query.data?.branch.id;
 	const activeOrders = useQuery({
 		...orpc.pos.listActiveOrders.queryOptions({
 			input: { branchId, status: 'all' },
@@ -187,9 +416,8 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 	const [registerMode, setRegisterMode] = useState<'open' | 'close' | null>(
 		null,
 	);
-	const [pinAccessMode, setPinAccessMode] = useState<
-		'pos' | 'backoffice' | null
-	>(null);
+	const [pinAccessMode, setPinAccessMode] = useState<'pos' | null>(null);
+	const [showBackofficeAuth, setShowBackofficeAuth] = useState(false);
 	const [payment, setPayment] = useState<
 		{ kind: 'cart' } | { kind: 'order'; orderId: string } | null
 	>(null);
@@ -212,6 +440,49 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 			queryClient.invalidateQueries({ queryKey: orpc.pos.listOrders.key() }),
 		]);
 	};
+
+	if (registrationStatus === 'checking') return <TerminalCheckingScreen />;
+	if (registrationStatus === 'error')
+		return (
+			<TerminalRegistrationErrorScreen
+				retrying={registrationQuery.isFetching}
+				onRetry={() => void registrationQuery.refetch()}
+			/>
+		);
+	const registration = registrationQuery.data;
+	if (!registration)
+		return (
+			<TerminalRegistrationErrorScreen
+				retrying={registrationQuery.isFetching}
+				onRetry={() => void registrationQuery.refetch()}
+			/>
+		);
+	if (
+		registrationStatus === 'unregistered' ||
+		registrationStatus === 'activating'
+	)
+		return (
+			<TerminalActivationScreen
+				business={registration.business}
+				reason={registration.registered ? 'invalid' : registration.reason}
+				pending={registrationStatus === 'activating'}
+				error={
+					activateTerminal.isError
+						? terminalActivationErrorCode(activateTerminal.error)
+						: null
+				}
+				onSubmit={async (activationCode) => {
+					activateTerminal.reset();
+					await activateTerminal.mutateAsync({
+						activationCode,
+						device: browserTerminalClientMetadata(),
+					});
+					const refreshed = await registrationQuery.refetch();
+					if (!refreshed.data?.registered)
+						throw new Error('Unable to verify this device');
+				}}
+			/>
+		);
 
 	if (query.isPending)
 		return (
@@ -336,7 +607,7 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 						: 'success',
 				soundEnabled,
 			);
-			const orderName = orderReference(result.orderRef, result.id);
+			const orderName = orderQueueReference(result.orderRef, result.id);
 			setFeedback(
 				action === 'hold'
 					? m.order_parked({ order: orderName })
@@ -466,36 +737,21 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 		});
 	};
 	const handlePinAccess = async ({
-		mode,
 		userId,
 		pin,
 		openingFloat = 0,
 	}: {
-		mode: 'pos' | 'backoffice';
-		userId?: string;
+		userId: string;
 		pin: string;
 		openingFloat?: number;
 	}) => {
 		const result = await unlockSession.mutateAsync({
-			mode,
+			mode: 'pos',
 			userId,
 			pin,
 			branchId: data.branch.id,
 			openingFloat,
 		});
-		if (result.mode === 'backoffice') {
-			await queryClient.invalidateQueries({
-				queryKey: orpc.pos.bootstrap.key(),
-			});
-			playPosFeedback('success', soundEnabled);
-			setPinAccessMode(null);
-			resetCart();
-			await navigate({
-				to: '/dashboard',
-				replace: true,
-			});
-			return;
-		}
 		setPinAccessMode(null);
 		resetCart();
 		setScreen('register');
@@ -512,8 +768,7 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 	};
 	const handleBackoffice = async () => {
 		if (data.posLocked) {
-			unlockSession.reset();
-			setPinAccessMode('backoffice');
+			setShowBackofficeAuth(true);
 			return;
 		}
 		resetCart();
@@ -548,11 +803,6 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 						localStorage.setItem('jiko-pos-sound', enabled ? 'on' : 'off');
 						if (enabled) playPosFeedback('success', true);
 					}}
-					branchId={branchId}
-					onBranchChange={(nextBranchId) => {
-						resetCart();
-						setSelectedBranchId(nextBranchId);
-					}}
 					onOpenRegister={requestOpenRegister}
 					onCloseRegister={() => setRegisterMode('close')}
 					onSwitchStaff={() => {
@@ -567,7 +817,6 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 					authError={unlockSession.isError ? unlockSession.error.message : ''}
 					onOperatorLogin={(userId, pin, openingFloat) =>
 						handlePinAccess({
-							mode: 'pos',
 							userId,
 							pin,
 							openingFloat,
@@ -598,9 +847,8 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 						onSubmit={handleCloseRegister}
 					/>
 				)}
-				{pinAccessMode && (pinAccessMode === 'pos' || data.posLocked) && (
+				{pinAccessMode && (
 					<PosPinDialog
-						mode={pinAccessMode}
 						staff={switchableStaff}
 						countingEnabled={data.posCashCountingEnabled}
 						pending={unlockSession.isPending}
@@ -610,6 +858,16 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 							setPinAccessMode(null);
 						}}
 						onSubmit={handlePinAccess}
+					/>
+				)}
+				{showBackofficeAuth && (
+					<BackofficeReauthDialog
+						siteKey={siteKey}
+						onClose={() => setShowBackofficeAuth(false)}
+						onAuthenticated={async () => {
+							await router.invalidate({ sync: true });
+							await navigate({ to: '/dashboard', replace: true });
+						}}
 					/>
 				)}
 			</>
@@ -1009,9 +1267,8 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 					onSubmit={handleCloseRegister}
 				/>
 			)}
-			{pinAccessMode && (pinAccessMode === 'pos' || data.posLocked) && (
+			{pinAccessMode && (
 				<PosPinDialog
-					mode={pinAccessMode}
 					staff={switchableStaff}
 					countingEnabled={data.posCashCountingEnabled}
 					pending={unlockSession.isPending}
@@ -1021,6 +1278,16 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 						setPinAccessMode(null);
 					}}
 					onSubmit={handlePinAccess}
+				/>
+			)}
+			{showBackofficeAuth && (
+				<BackofficeReauthDialog
+					siteKey={siteKey}
+					onClose={() => setShowBackofficeAuth(false)}
+					onAuthenticated={async () => {
+						await router.invalidate({ sync: true });
+						await navigate({ to: '/dashboard', replace: true });
+					}}
 				/>
 			)}
 			{receipt && (
@@ -1075,8 +1342,6 @@ function PosHome({
 	feedback,
 	soundEnabled,
 	onSoundChange,
-	branchId,
-	onBranchChange,
 	onOpenRegister,
 	onCloseRegister,
 	onSwitchStaff,
@@ -1094,8 +1359,6 @@ function PosHome({
 	feedback: string;
 	soundEnabled: boolean;
 	onSoundChange: (enabled: boolean) => void;
-	branchId?: string;
-	onBranchChange: (branchId: string) => void;
 	onOpenRegister: () => void;
 	onCloseRegister: () => void;
 	onSwitchStaff: () => void;
@@ -1113,6 +1376,7 @@ function PosHome({
 	openPending: boolean;
 	onEnter: () => void;
 }) {
+	const terminal = registeredTerminalIdentity(data.terminal);
 	const [now, setNow] = useState<Date | null>(null);
 	const [backdrop, setBackdrop] = useState<string | null>(null);
 	useEffect(() => {
@@ -1171,26 +1435,22 @@ function PosHome({
 				<div className="w-full">
 					<section className="overflow-hidden rounded-ui border border-white/30 bg-white/95 shadow-2xl backdrop-blur-xl">
 						<div className="border-b border-neutral-200 px-5 py-6 text-center">
-							{data.business.logoUrl ? (
-								<ResponsiveImage
-									src={data.business.logoUrl}
-									imageSlot="logo-medium"
-									alt=""
-									className="mx-auto size-12 rounded-ui border border-neutral-200 bg-white object-contain p-1"
-								/>
-							) : (
-								<span className="mx-auto grid size-12 place-items-center rounded-ui bg-neutral-100 text-brand">
-									<Utensils size={20} />
-								</span>
-							)}
+							<PosRestaurantLogo
+								name={data.business.name}
+								logoUrl={data.business.logoUrl}
+								size="lock"
+							/>
 							<p className="mt-3 truncate text-sm font-black text-neutral-900">
 								{data.business.name}
 							</p>
-							{data.branches.length > 1 && (
-								<p className="truncate text-xs font-semibold text-neutral-500">
-									{data.branch.name}
+							<div className="mt-3 rounded-xl bg-neutral-100 px-3 py-2">
+								<p className="text-xs font-black uppercase tracking-wider text-brand">
+									{m.terminal_identity({ code: terminal.code })}
 								</p>
-							)}
+								<p className="mt-0.5 truncate text-sm font-bold text-neutral-700">
+									{terminal.name}
+								</p>
+							</div>
 							<p className="mt-4 font-mono text-3xl font-black tabular-nums tracking-tight text-neutral-950">
 								{time ?? '--:--:--'}
 							</p>
@@ -1199,18 +1459,6 @@ function PosHome({
 							</p>
 						</div>
 						<div className="p-5">
-							{!data.operatorAuthenticated && data.branches.length > 1 && (
-								<div className="mb-3">
-									<PosSelectMenu
-										value={branchId ?? data.branch.id}
-										options={data.branches}
-										placeholder={m.choose_pos_location()}
-										ariaLabel={m.pos_location()}
-										icon="branch"
-										onChange={onBranchChange}
-									/>
-								</div>
-							)}
 							{!data.operatorAuthenticated ? (
 								<StaffLoginForm
 									staff={data.posStaff}
@@ -1416,15 +1664,18 @@ function StaffLoginForm({
 	const [pin, setPin] = useState('');
 	const [openingFloat, setOpeningFloat] = useState('0');
 	const resolvedOpeningFloat = Number(openingFloat);
-	const validOpeningFloat =
-		!countingEnabled ||
-		(Number.isFinite(resolvedOpeningFloat) && resolvedOpeningFloat >= 0);
+	const canSubmit = canSubmitCashierLogin({
+		userId,
+		pin,
+		openingFloat: resolvedOpeningFloat,
+		countingEnabled,
+		pending,
+	});
 	return (
 		<form
 			onSubmit={async (event) => {
 				event.preventDefault();
-				if (pending || !userId || !/^\d{4,8}$/.test(pin) || !validOpeningFloat)
-					return;
+				if (!canSubmit) return;
 				try {
 					await onSubmit(userId, pin, resolvedOpeningFloat);
 				} catch {
@@ -1486,9 +1737,7 @@ function StaffLoginForm({
 			)}
 			<button
 				type="submit"
-				disabled={
-					pending || !userId || !/^\d{4,8}$/.test(pin) || !validOpeningFloat
-				}
+				disabled={!canSubmit}
 				className="h-12 w-full rounded-xl bg-brand text-sm font-black text-white shadow-lg shadow-orange-500/20 disabled:opacity-40"
 			>
 				{pending ? m.checking_pin() : m.continue()}
@@ -1498,7 +1747,6 @@ function StaffLoginForm({
 }
 
 function PosPinDialog({
-	mode,
 	staff,
 	countingEnabled,
 	pending,
@@ -1506,15 +1754,13 @@ function PosPinDialog({
 	onClose,
 	onSubmit,
 }: {
-	mode: 'pos' | 'backoffice';
 	staff: PosData['posStaff'];
 	countingEnabled: boolean;
 	pending: boolean;
 	error: string;
 	onClose: () => void;
 	onSubmit: (credentials: {
-		mode: 'pos' | 'backoffice';
-		userId?: string;
+		userId: string;
 		pin: string;
 		openingFloat?: number;
 	}) => Promise<void>;
@@ -1523,24 +1769,20 @@ function PosPinDialog({
 	const [pin, setPin] = useState('');
 	const [openingFloat, setOpeningFloat] = useState('0');
 	const resolvedOpeningFloat = Number(openingFloat);
-	const validOpeningFloat =
-		mode === 'backoffice' ||
-		!countingEnabled ||
-		(Number.isFinite(resolvedOpeningFloat) && resolvedOpeningFloat >= 0);
+	const canSubmit = canSubmitCashierLogin({
+		userId,
+		pin,
+		openingFloat: resolvedOpeningFloat,
+		countingEnabled,
+		pending,
+	});
 	const submit = async () => {
-		if (
-			!/^\d{4,8}$/.test(pin) ||
-			pending ||
-			(mode === 'pos' && !userId) ||
-			!validOpeningFloat
-		)
-			return;
+		if (!canSubmit) return;
 		try {
 			await onSubmit({
-				mode,
-				userId: mode === 'pos' ? userId : undefined,
+				userId,
 				pin,
-				openingFloat: mode === 'pos' ? resolvedOpeningFloat : 0,
+				openingFloat: resolvedOpeningFloat,
 			});
 		} catch {
 			// The mutation error is rendered inline without dismissing the keypad.
@@ -1556,7 +1798,7 @@ function PosPinDialog({
 			<div className="w-full max-w-xs rounded-2xl bg-white p-4 text-neutral-900 shadow-2xl">
 				<div className="flex items-center justify-between gap-4">
 					<h2 id="pos-pin-title" className="text-lg font-black">
-						{mode === 'pos' ? m.switch_staff() : m.unlock_backoffice()}
+						{m.switch_staff()}
 					</h2>
 					<button
 						type="button"
@@ -1567,39 +1809,26 @@ function PosPinDialog({
 						<X size={18} />
 					</button>
 				</div>
-				{mode === 'backoffice' && (
-					<div className="mt-4 flex items-center gap-3 rounded-xl border border-brand/20 bg-brand/5 p-3">
-						<span className="grid size-10 shrink-0 place-items-center rounded-lg bg-brand text-white">
-							<LockKeyhole size={18} />
-						</span>
-						<p className="text-sm font-semibold leading-5 text-neutral-700">
-							{m.backoffice_pin_required()}
-						</p>
-					</div>
-				)}
-				{mode === 'pos' && (
-					<div className="mt-4">
-						<PosSelectMenu
-							value={userId}
-							options={staff}
-							placeholder={m.select_your_name()}
-							ariaLabel={m.staff_member()}
-							icon="staff"
-							autoFocus
-							onChange={setUserId}
-						/>
-					</div>
-				)}
+				<div className="mt-4">
+					<PosSelectMenu
+						value={userId}
+						options={staff}
+						placeholder={m.select_your_name()}
+						ariaLabel={m.staff_member()}
+						icon="staff"
+						autoFocus
+						onChange={setUserId}
+					/>
+				</div>
 				<PosPinField
 					label={m.enter_your_pin()}
-					autoFocus={mode === 'backoffice'}
 					value={pin}
 					onChange={setPin}
 					onKeyDown={(event) => {
 						if (event.key === 'Enter') void submit();
 					}}
 				/>
-				{mode === 'pos' && countingEnabled && (
+				{countingEnabled && (
 					<label className="mt-4 block text-sm font-bold text-neutral-800">
 						{m.opening_cash_float()}
 						<input
@@ -1624,20 +1853,11 @@ function PosPinDialog({
 				)}
 				<button
 					type="button"
-					disabled={
-						pending ||
-						!/^\d{4,8}$/.test(pin) ||
-						(mode === 'pos' && !userId) ||
-						!validOpeningFloat
-					}
+					disabled={!canSubmit}
 					onClick={() => void submit()}
 					className="mt-4 h-11 w-full rounded-xl bg-brand text-sm font-black text-white shadow-lg shadow-orange-500/20 disabled:cursor-not-allowed disabled:opacity-40"
 				>
-					{pending
-						? m.checking_pin()
-						: mode === 'backoffice'
-							? m.unlock_backoffice()
-							: m.continue()}
+					{pending ? m.checking_pin() : m.continue()}
 				</button>
 			</div>
 		</div>
@@ -1685,6 +1905,185 @@ function PosPinField({
 				/>
 			</span>
 		</label>
+	);
+}
+
+function BackofficeReauthDialog({
+	siteKey,
+	onClose,
+	onAuthenticated,
+}: {
+	siteKey: string;
+	onClose: () => void;
+	onAuthenticated: () => Promise<void>;
+}) {
+	const turnstile = useRef<TurnstileInstance>(null);
+	const [email, setEmail] = useState('');
+	const [code, setCode] = useState('');
+	const [turnstileToken, setTurnstileToken] = useState('');
+	const [step, setStep] = useState<'email' | 'code'>('email');
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState('');
+	const submit = async () => {
+		if (busy) return;
+		setBusy(true);
+		setError('');
+		try {
+			if (step === 'email') {
+				if (!turnstileToken) {
+					setError(m.human_verification_required());
+					return;
+				}
+				const normalizedEmail = email.trim().toLowerCase();
+				const result = await authClient.emailOtp.sendVerificationOtp({
+					email: normalizedEmail,
+					type: 'sign-in',
+					fetchOptions: {
+						headers: { 'x-captcha-response': turnstileToken },
+					},
+				});
+				if (result.error) {
+					setError(result.error.message ?? m.unable_send_code());
+					setTurnstileToken('');
+					turnstile.current?.reset();
+					return;
+				}
+				setEmail(normalizedEmail);
+				setStep('code');
+				return;
+			}
+			const result = await authClient.signIn.emailOtp({ email, otp: code });
+			if (result.error) {
+				setError(result.error.message ?? m.invalid_code());
+				return;
+			}
+			await onAuthenticated();
+		} catch (cause) {
+			setError(
+				cause instanceof Error
+					? cause.message
+					: step === 'email'
+						? m.unable_send_code()
+						: m.invalid_code(),
+			);
+		} finally {
+			setBusy(false);
+		}
+	};
+	return (
+		<div
+			className="fixed inset-0 z-[80] grid place-items-center bg-neutral-950/60 p-4 backdrop-blur-sm"
+			role="dialog"
+			aria-modal="true"
+			aria-labelledby="backoffice-auth-title"
+		>
+			<section className="w-full max-w-md rounded-ui bg-white p-6 text-neutral-900 shadow-2xl">
+				<div className="flex items-start justify-between gap-4">
+					<div className="flex items-start gap-3">
+						<span className="grid size-11 shrink-0 place-items-center rounded-ui bg-brand text-white">
+							<LockKeyhole size={20} />
+						</span>
+						<div>
+							<h2 id="backoffice-auth-title" className="text-lg font-black">
+								{m.reauthenticate_backoffice()}
+							</h2>
+							<p className="mt-1 text-sm leading-5 text-neutral-500">
+								{m.reauthenticate_backoffice_description()}
+							</p>
+						</div>
+					</div>
+					<button
+						type="button"
+						onClick={onClose}
+						className="grid size-9 shrink-0 place-items-center rounded-xl bg-neutral-100"
+						aria-label={m.close()}
+					>
+						<X size={18} />
+					</button>
+				</div>
+				<form
+					onSubmit={(event) => {
+						event.preventDefault();
+						void submit();
+					}}
+					className="mt-6 space-y-4"
+				>
+					{step === 'email' ? (
+						<>
+							<label className="block text-sm font-bold">
+								{m.email_address()}
+								<span className="relative mt-2 block">
+									<Mail
+										size={18}
+										className="absolute left-4 top-1/2 -translate-y-1/2 text-neutral-400"
+									/>
+									<input
+										type="email"
+										required
+										autoFocus
+										autoComplete="email"
+										disabled={busy}
+										value={email}
+										onChange={(event) => setEmail(event.target.value)}
+										className="ui-control h-12 pl-11"
+									/>
+								</span>
+							</label>
+							<HumanVerification
+								ref={turnstile}
+								siteKey={siteKey}
+								action="login_otp"
+								onTokenChange={setTurnstileToken}
+								onError={() => setError(m.human_verification_failed())}
+							/>
+						</>
+					) : (
+						<label className="block text-sm font-bold">
+							{m.login_code()}
+							<input
+								inputMode="numeric"
+								required
+								autoFocus
+								autoComplete="one-time-code"
+								disabled={busy}
+								minLength={6}
+								maxLength={6}
+								value={code}
+								onChange={(event) =>
+									setCode(event.target.value.replace(/\D/g, ''))
+								}
+								className="ui-control mt-2 h-14 text-center text-2xl font-bold tracking-[.5em]"
+							/>
+						</label>
+					)}
+					{error && (
+						<p
+							role="alert"
+							className="rounded-ui bg-danger-tint p-3 text-sm font-semibold"
+						>
+							{error}
+						</p>
+					)}
+					<button
+						type="submit"
+						disabled={
+							busy ||
+							!email.trim() ||
+							(step === 'email' && !turnstileToken) ||
+							(step === 'code' && code.length !== 6)
+						}
+						className="ui-button ui-button--primary h-12 w-full"
+					>
+						{busy && <LoaderCircle className="animate-spin" size={17} />}
+						{busy
+							? m.please_wait()
+							: step === 'email'
+								? m.email_me_code()
+								: m.restore_backoffice_access()}
+					</button>
+				</form>
+			</section>
+		</div>
 	);
 }
 
@@ -1783,7 +2182,10 @@ function CartPanel({
 								<p className="text-xs font-bold uppercase tracking-wider text-amber-700">
 									{m.ongoing_order()}
 								</p>
-								<p className="mt-1 text-lg font-bold">
+								<p className="mt-1 font-mono text-xl font-black">
+									{orderQueueReference(ongoingOrder.orderRef, ongoingOrder.id)}
+								</p>
+								<p className="mt-0.5 font-mono text-[10px] font-bold text-amber-700/70">
 									{orderReference(ongoingOrder.orderRef, ongoingOrder.id)}
 								</p>
 								<p className="mt-1 text-xs text-amber-700">
@@ -3323,11 +3725,14 @@ function OrdersDrawer({
 								>
 									<div className="flex items-start justify-between gap-3">
 										<div className="min-w-0">
-											<p className="truncate font-mono text-sm font-black">
+											<p className="truncate font-mono text-base font-black">
+												{orderQueueReference(order.orderRef, order.id)}
+											</p>
+											<p className="mt-0.5 truncate font-mono text-[10px] font-bold text-neutral-400">
 												{orderReference(order.orderRef, order.id)}
 											</p>
 											<p className="mt-1 truncate text-xs font-semibold text-neutral-500">
-												{orderDisplayName(order.orderNumber, order.alias)} ·{' '}
+												{order.alias?.trim() ? `${order.alias.trim()} · ` : ''}
 												{customerName ?? m.walk_in()} · {cashierName}
 											</p>
 										</div>
@@ -3525,12 +3930,14 @@ function ActiveOrderCard({
 		<div className="rounded-xl border border-neutral-200 bg-white p-4">
 			<div className="flex items-start justify-between gap-3">
 				<div>
-					<p className="font-mono font-black">
+					<p className="font-mono text-lg font-black">
+						{orderQueueReference(order.orderRef, order.id)}
+					</p>
+					<p className="mt-0.5 font-mono text-[10px] font-bold text-neutral-400">
 						{orderReference(order.orderRef, order.id)}
 					</p>
 					<p className="mt-1 text-xs font-semibold text-neutral-500">
-						{m.queue_number()}{' '}
-						{orderDisplayName(order.orderNumber, order.alias)} ·{' '}
+						{order.alias?.trim() ? `${order.alias.trim()} · ` : ''}
 						{order.type.replace('_', ' ')}
 					</p>
 				</div>
@@ -3753,11 +4160,14 @@ function PastOrderDetail({
 			<div className="mt-4 rounded-xl border border-neutral-200 bg-neutral-50 p-4">
 				<div className="flex items-start justify-between gap-3">
 					<div>
-						<p className="font-mono text-lg font-black">
+						<p className="font-mono text-xl font-black">
+							{orderQueueReference(order.orderRef, order.id)}
+						</p>
+						<p className="mt-0.5 font-mono text-[10px] font-bold text-neutral-400">
 							{orderReference(order.orderRef, order.id)}
 						</p>
 						<p className="mt-1 text-xs font-semibold text-neutral-500">
-							{orderDisplayName(order.orderNumber, order.alias)} ·{' '}
+							{order.alias?.trim() ? `${order.alias.trim()} · ` : ''}
 							{new Date(order.createdAt).toLocaleString()}
 						</p>
 					</div>
@@ -5128,12 +5538,15 @@ function ReceiptContent({ order, data }: { order: PosOrder; data: PosData }) {
 						{data.business.receiptHeader}
 					</p>
 				)}
-				<p className="mt-2 text-lg font-black">
-					{orderDisplayName(order.orderNumber, order.alias)}
+				<p className="mt-2 break-all font-mono text-2xl font-black tracking-tight">
+					{orderQueueReference(order.orderRef, order.id)}
 				</p>
-				<p className="mt-1 font-mono text-[10px] font-bold tracking-wide">
-					{m.order_reference()}: {orderReference(order.orderRef, order.id)}
+				<p className="mt-0.5 break-all font-mono text-[10px] font-bold tracking-wide text-neutral-500">
+					{orderReference(order.orderRef, order.id)}
 				</p>
+				{order.alias?.trim() && (
+					<p className="mt-1 text-xs font-bold">{order.alias.trim()}</p>
+				)}
 				<p className="text-xs">
 					{new Date(order.createdAt).toLocaleString()} ·{' '}
 					{order.cashier?.name ?? data.operator.name}

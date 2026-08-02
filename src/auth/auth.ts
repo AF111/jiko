@@ -115,12 +115,20 @@ export const auth = betterAuth({
 	},
 	hooks: {
 		before: createAuthMiddleware(async (context) => {
-			if (['/get-session', '/sign-out'].includes(context.path)) return;
+			if (
+				[
+					'/get-session',
+					'/sign-out',
+					'/email-otp/send-verification-otp',
+					'/sign-in/email-otp',
+				].includes(context.path)
+			)
+				return;
 			const session = await getSessionFromCtx(context);
 			if (session?.session.posLocked) {
 				throw new APIError('FORBIDDEN', {
 					message:
-						'This session is locked to the POS. Enter your PIN at the POS to continue.',
+						'This session is locked to the POS. Sign in again to continue.',
 				});
 			}
 		}),

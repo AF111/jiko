@@ -16,7 +16,7 @@ import {
 } from '#/lib/business-rules';
 
 export const POS_SESSION_LOCKED_MESSAGE =
-	'This session is locked to the POS. Enter your PIN at the POS to restore backoffice access.';
+	'This session is locked to the POS. Sign in again to restore backoffice access.';
 export const NO_BRANCH_ACCESS_MESSAGE =
 	'No location access has been assigned to this user';
 

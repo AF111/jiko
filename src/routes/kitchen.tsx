@@ -22,6 +22,7 @@ import { useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import { DisplayHeader } from '#/components/display-header';
 import { getSessionUser } from '#/data/restaurants.functions';
+import { orderQueueReference } from '#/lib/business-rules';
 import { kitchenOrderAge } from '#/lib/kitchen-time';
 import { localizedText } from '#/lib/localized-text';
 import { playPosFeedback } from '#/lib/pos-feedback';
@@ -313,8 +314,8 @@ export function KitchenOrderCard({
 }) {
 	const status = order.kitchenStatus as KitchenStatus;
 	const age = kitchenOrderAge(new Date(order.sentAt ?? order.createdAt));
-	const name =
-		order.alias?.trim() || String(order.orderNumber).padStart(3, '0');
+	const alias = order.alias?.trim();
+	const queueReference = orderQueueReference(order.orderRef, order.id);
 	const typeLabel =
 		order.type === 'dine_in'
 			? m.dine_in()
@@ -325,9 +326,18 @@ export function KitchenOrderCard({
 		<article className="overflow-hidden rounded-2xl border border-black/8 bg-white shadow-sm">
 			<div className="border-b border-neutral-100 p-4">
 				<div className="flex items-start justify-between gap-3">
-					<span className="min-w-0 truncate text-2xl font-black tracking-tight">
-						#{name}
-					</span>
+					<div className="min-w-0">
+						<span className="block truncate font-mono text-2xl font-black tracking-tight">
+							{queueReference}
+						</span>
+						{(queueReference !== order.orderRef || alias) && (
+							<span className="mt-0.5 block truncate text-xs font-bold text-neutral-400">
+								{queueReference !== order.orderRef ? order.orderRef : ''}
+								{queueReference !== order.orderRef && alias ? ' · ' : ''}
+								{alias}
+							</span>
+						)}
+					</div>
 					<span
 						className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-1 text-xs font-black ${
 							age.totalMinutes >= 15

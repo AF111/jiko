@@ -78,6 +78,27 @@
       "when": 1785588702180,
       "tag": "0010_opposite_zzzax",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1785679546043,
+      "tag": "0011_pos_terminal_devices",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1785681181564,
+      "tag": "0012_pos_terminal_metadata",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1785682420448,
+      "tag": "0013_order_terminal",
+      "breakpoints": true
     }
   ]
 }

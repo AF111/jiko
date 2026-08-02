@@ -73,6 +73,7 @@ import { Route as DashboardPosSessionsSessionIdRouteImport } from './routes/dash
 import { Route as DashboardSettingsDisplayLinksRouteImport } from './routes/dashboard.settings_.display-links'
 import { Route as DashboardSettingsLoyaltyRouteImport } from './routes/dashboard.settings_.loyalty'
 import { Route as DashboardSettingsPaymentsRouteImport } from './routes/dashboard.settings_.payments'
+import { Route as DashboardSettingsPosDevicesRouteImport } from './routes/dashboard.settings_.pos-devices'
 import { Route as DashboardSettingsSupportRouteImport } from './routes/dashboard.settings_.support'
 import { Route as DashboardStaffIndexRouteImport } from './routes/dashboard.staff.index'
 import { Route as DashboardStaffStaffIdRouteImport } from './routes/dashboard.staff.$staffId'
@@ -412,6 +413,12 @@ const DashboardSettingsPaymentsRoute =
     path: '/settings/payments',
     getParentRoute: () => DashboardRoute,
   } as any)
+const DashboardSettingsPosDevicesRoute =
+  DashboardSettingsPosDevicesRouteImport.update({
+    id: '/settings_/pos-devices',
+    path: '/settings/pos-devices',
+    getParentRoute: () => DashboardRoute,
+  } as any)
 const DashboardSettingsSupportRoute =
   DashboardSettingsSupportRouteImport.update({
     id: '/settings_/support',
@@ -506,6 +513,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/settings/display-links': typeof DashboardSettingsDisplayLinksRoute
   '/dashboard/settings/loyalty': typeof DashboardSettingsLoyaltyRoute
   '/dashboard/settings/payments': typeof DashboardSettingsPaymentsRoute
+  '/dashboard/settings/pos-devices': typeof DashboardSettingsPosDevicesRoute
   '/dashboard/settings/support': typeof DashboardSettingsSupportRoute
   '/dashboard/staff/$staffId': typeof DashboardStaffStaffIdRoute
   '/dashboard/staff/new': typeof DashboardStaffNewRoute
@@ -567,6 +575,7 @@ export interface FileRoutesByTo {
   '/dashboard/settings/display-links': typeof DashboardSettingsDisplayLinksRoute
   '/dashboard/settings/loyalty': typeof DashboardSettingsLoyaltyRoute
   '/dashboard/settings/payments': typeof DashboardSettingsPaymentsRoute
+  '/dashboard/settings/pos-devices': typeof DashboardSettingsPosDevicesRoute
   '/dashboard/settings/support': typeof DashboardSettingsSupportRoute
   '/dashboard/staff/$staffId': typeof DashboardStaffStaffIdRoute
   '/dashboard/staff/new': typeof DashboardStaffNewRoute
@@ -641,6 +650,7 @@ export interface FileRoutesById {
   '/dashboard/settings_/display-links': typeof DashboardSettingsDisplayLinksRoute
   '/dashboard/settings_/loyalty': typeof DashboardSettingsLoyaltyRoute
   '/dashboard/settings_/payments': typeof DashboardSettingsPaymentsRoute
+  '/dashboard/settings_/pos-devices': typeof DashboardSettingsPosDevicesRoute
   '/dashboard/settings_/support': typeof DashboardSettingsSupportRoute
   '/dashboard/staff/$staffId': typeof DashboardStaffStaffIdRoute
   '/dashboard/staff/new': typeof DashboardStaffNewRoute
@@ -716,6 +726,7 @@ export interface FileRouteTypes {
     | '/dashboard/settings/display-links'
     | '/dashboard/settings/loyalty'
     | '/dashboard/settings/payments'
+    | '/dashboard/settings/pos-devices'
     | '/dashboard/settings/support'
     | '/dashboard/staff/$staffId'
     | '/dashboard/staff/new'
@@ -777,6 +788,7 @@ export interface FileRouteTypes {
     | '/dashboard/settings/display-links'
     | '/dashboard/settings/loyalty'
     | '/dashboard/settings/payments'
+    | '/dashboard/settings/pos-devices'
     | '/dashboard/settings/support'
     | '/dashboard/staff/$staffId'
     | '/dashboard/staff/new'
@@ -850,6 +862,7 @@ export interface FileRouteTypes {
     | '/dashboard/settings_/display-links'
     | '/dashboard/settings_/loyalty'
     | '/dashboard/settings_/payments'
+    | '/dashboard/settings_/pos-devices'
     | '/dashboard/settings_/support'
     | '/dashboard/staff/$staffId'
     | '/dashboard/staff/new'
@@ -1345,6 +1358,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DashboardSettingsPaymentsRouteImport
       parentRoute: typeof DashboardRoute
     }
+    '/dashboard/settings_/pos-devices': {
+      id: '/dashboard/settings_/pos-devices'
+      path: '/settings/pos-devices'
+      fullPath: '/dashboard/settings/pos-devices'
+      preLoaderRoute: typeof DashboardSettingsPosDevicesRouteImport
+      parentRoute: typeof DashboardRoute
+    }
     '/dashboard/settings_/support': {
       id: '/dashboard/settings_/support'
       path: '/settings/support'
@@ -1544,6 +1564,7 @@ interface DashboardRouteChildren {
   DashboardSettingsDisplayLinksRoute: typeof DashboardSettingsDisplayLinksRoute
   DashboardSettingsLoyaltyRoute: typeof DashboardSettingsLoyaltyRoute
   DashboardSettingsPaymentsRoute: typeof DashboardSettingsPaymentsRoute
+  DashboardSettingsPosDevicesRoute: typeof DashboardSettingsPosDevicesRoute
   DashboardSettingsSupportRoute: typeof DashboardSettingsSupportRoute
 }
 
@@ -1566,6 +1587,7 @@ const DashboardRouteChildren: DashboardRouteChildren = {
   DashboardSettingsDisplayLinksRoute: DashboardSettingsDisplayLinksRoute,
   DashboardSettingsLoyaltyRoute: DashboardSettingsLoyaltyRoute,
   DashboardSettingsPaymentsRoute: DashboardSettingsPaymentsRoute,
+  DashboardSettingsPosDevicesRoute: DashboardSettingsPosDevicesRoute,
   DashboardSettingsSupportRoute: DashboardSettingsSupportRoute,
 }
 

@@ -7,6 +7,11 @@ import {
 	newCustomerSessionWindow,
 } from '#/lib/customer-ordering-policy';
 
+export type CustomerRequestContext = {
+	headers: Headers;
+	responseHeaders?: Headers;
+};
+
 const CUSTOMER_COOKIE = 'jiko_customer_session';
 const SECURE_CUSTOMER_COOKIE = `__Host-${CUSTOMER_COOKIE}`;
 const encoder = new TextEncoder();

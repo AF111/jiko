@@ -428,12 +428,33 @@ export function orderReference(orderRef: string | null, id: string) {
 	return orderRef?.trim() || `O-${id.slice(-8).toUpperCase()}`;
 }
 
+export function orderQueueReference(orderRef: string | null, id: string) {
+	return orderReference(orderRef, id).replace(/^\d+-/, '');
+	/* const terminalReference = /^\d{6}-(.+)-(\d{3,})$/.exec(reference);
+	return terminalReference
+		? `${terminalReference[1]}-${terminalReference[2]}`
+		: reference; */
+}
+
 export function datedOrderReference(orderDate: string, orderNumber: number) {
 	const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(orderDate);
 	if (!match || !Number.isInteger(orderNumber))
 		throw new Error('Unable to create order reference');
 	const [, year, month, day] = match;
 	return `${year.slice(-2)}${month}${day}-${String(orderNumber).padStart(4, '0')}`;
+}
+
+export function datedTerminalOrderReference(
+	orderDate: string,
+	terminalCode: string,
+	orderNumber: number,
+) {
+	const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(orderDate);
+	const code = terminalCode.trim().toUpperCase();
+	if (!match || !code || !Number.isInteger(orderNumber))
+		throw new Error('Unable to create terminal order reference');
+	const [, year, month, day] = match;
+	return `${year.slice(-2)}${month}${day}-${code}-${String(orderNumber).padStart(3, '0')}`;
 }
 
 export function partialRefundState(

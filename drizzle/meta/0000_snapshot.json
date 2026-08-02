@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "03fd9b59-ce72-42ec-98e1-52592494e06b",
+  "id": "bc2cbf3f-ebc4-41c4-bb35-91f208ec8a37",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "audit_logs": {
@@ -191,6 +191,14 @@
           "notNull": true,
           "autoincrement": false
         },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'{\"en\":\"\"}'"
+        },
         "code": {
           "name": "code",
           "type": "text",
@@ -213,6 +221,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "image_blur_hash": {
+          "name": "image_blur_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "sort_order": {
           "name": "sort_order",
           "type": "integer",
@@ -220,6 +235,14 @@
           "notNull": true,
           "autoincrement": false,
           "default": 0
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(cast(unixepoch('subsecond') * 1000 as integer))"
         }
       },
       "indexes": {
@@ -229,6 +252,14 @@
             "restaurant_id"
           ],
           "isUnique": false
+        },
+        "categories_restaurant_english_name_unique": {
+          "name": "categories_restaurant_english_name_unique",
+          "columns": [
+            "restaurant_id",
+            "lower(trim(\"name\" ->> '$.en'))"
+          ],
+          "isUnique": true
         },
         "categories_restaurant_slug_unique": {
           "name": "categories_restaurant_slug_unique",
@@ -511,7 +542,7 @@
           "name": "account_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
+          "notNull": false,
           "autoincrement": false
         },
         "restaurant_id": {
@@ -583,6 +614,15 @@
             "idempotency_key"
           ],
           "isUnique": true
+        },
+        "customer_order_requests_guest_restaurant_key_unique": {
+          "name": "customer_order_requests_guest_restaurant_key_unique",
+          "columns": [
+            "restaurant_id",
+            "idempotency_key"
+          ],
+          "isUnique": true,
+          "where": "\"customer_order_requests\".\"account_id\" is null"
         },
         "customer_order_requests_order_idx": {
           "name": "customer_order_requests_order_idx",
@@ -871,6 +911,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "name": {
           "name": "name",
           "type": "text",
@@ -896,6 +943,13 @@
         },
         "phone_key": {
           "name": "phone_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "email_key": {
+          "name": "email_key",
           "type": "text",
           "primaryKey": false,
           "notNull": false,
@@ -949,6 +1003,28 @@
           "autoincrement": false,
           "default": 0
         },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'active'"
+        },
+        "banned_at": {
+          "name": "banned_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "banned_by_user_id": {
+          "name": "banned_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "integer",
@@ -966,6 +1042,13 @@
           ],
           "isUnique": false
         },
+        "customers_created_by_user_idx": {
+          "name": "customers_created_by_user_idx",
+          "columns": [
+            "created_by_user_id"
+          ],
+          "isUnique": false
+        },
         "customers_restaurant_phone_key_unique": {
           "name": "customers_restaurant_phone_key_unique",
           "columns": [
@@ -974,6 +1057,15 @@
           ],
           "isUnique": true,
           "where": "\"customers\".\"phone_key\" is not null"
+        },
+        "customers_restaurant_email_key_unique": {
+          "name": "customers_restaurant_email_key_unique",
+          "columns": [
+            "restaurant_id",
+            "email_key"
+          ],
+          "isUnique": true,
+          "where": "\"customers\".\"email_key\" is not null"
         },
         "customers_restaurant_account_unique": {
           "name": "customers_restaurant_account_unique",
@@ -1005,6 +1097,32 @@
           "tableTo": "customer_accounts",
           "columnsFrom": [
             "account_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "customers_created_by_user_id_users_id_fk": {
+          "name": "customers_created_by_user_id_users_id_fk",
+          "tableFrom": "customers",
+          "tableTo": "users",
+          "columnsFrom": [
+            "created_by_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "customers_banned_by_user_id_users_id_fk": {
+          "name": "customers_banned_by_user_id_users_id_fk",
+          "tableFrom": "customers",
+          "tableTo": "users",
+          "columnsFrom": [
+            "banned_by_user_id"
           ],
           "columnsTo": [
             "id"
@@ -1480,6 +1598,156 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
+    "display_login_attempts": {
+      "name": "display_login_attempts",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "display_token_id": {
+          "name": "display_token_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "ip_hash": {
+          "name": "ip_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "attempted_at": {
+          "name": "attempted_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "display_login_attempts_token_ip_time_idx": {
+          "name": "display_login_attempts_token_ip_time_idx",
+          "columns": [
+            "display_token_id",
+            "ip_hash",
+            "attempted_at"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "display_login_attempts_display_token_id_display_tokens_id_fk": {
+          "name": "display_login_attempts_display_token_id_display_tokens_id_fk",
+          "tableFrom": "display_login_attempts",
+          "tableTo": "display_tokens",
+          "columnsFrom": [
+            "display_token_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "display_sessions": {
+      "name": "display_sessions",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "display_token_id": {
+          "name": "display_token_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "token_hash": {
+          "name": "token_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "last_seen_at": {
+          "name": "last_seen_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "idle_expires_at": {
+          "name": "idle_expires_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "display_sessions_hash_unique": {
+          "name": "display_sessions_hash_unique",
+          "columns": [
+            "token_hash"
+          ],
+          "isUnique": true
+        },
+        "display_sessions_display_token_idx": {
+          "name": "display_sessions_display_token_idx",
+          "columns": [
+            "display_token_id"
+          ],
+          "isUnique": false
+        },
+        "display_sessions_expiry_idx": {
+          "name": "display_sessions_expiry_idx",
+          "columns": [
+            "idle_expires_at"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "display_sessions_display_token_id_display_tokens_id_fk": {
+          "name": "display_sessions_display_token_id_display_tokens_id_fk",
+          "tableFrom": "display_sessions",
+          "tableTo": "display_tokens",
+          "columnsFrom": [
+            "display_token_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
     "display_tokens": {
       "name": "display_tokens",
       "columns": {
@@ -1541,8 +1809,22 @@
           "notNull": false,
           "autoincrement": false
         },
-        "revoked_at": {
-          "name": "revoked_at",
+        "password_hash": {
+          "name": "password_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "password_ciphertext": {
+          "name": "password_ciphertext",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "password_updated_at": {
+          "name": "password_updated_at",
           "type": "integer",
           "primaryKey": false,
           "notNull": false,
@@ -1842,6 +2124,14 @@
           "notNull": true,
           "autoincrement": false,
           "default": 0
+        },
+        "is_available": {
+          "name": "is_available",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": true
         }
       },
       "indexes": {
@@ -2035,6 +2325,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "image_blur_hash": {
+          "name": "image_blur_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "badge": {
           "name": "badge",
           "type": "text",
@@ -2105,6 +2402,14 @@
           "notNull": true,
           "autoincrement": false,
           "default": 0
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(cast(unixepoch('subsecond') * 1000 as integer))"
         }
       },
       "indexes": {
@@ -2121,6 +2426,14 @@
             "category_id"
           ],
           "isUnique": false
+        },
+        "items_restaurant_english_name_unique": {
+          "name": "items_restaurant_english_name_unique",
+          "columns": [
+            "restaurant_id",
+            "lower(trim(\"name\" ->> '$.en'))"
+          ],
+          "isUnique": true
         },
         "items_restaurant_slug_unique": {
           "name": "items_restaurant_slug_unique",
@@ -3319,6 +3632,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "terminal_id": {
+          "name": "terminal_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "customer_id": {
           "name": "customer_id",
           "type": "text",
@@ -3601,6 +3921,13 @@
           ],
           "isUnique": false
         },
+        "orders_terminal_idx": {
+          "name": "orders_terminal_idx",
+          "columns": [
+            "terminal_id"
+          ],
+          "isUnique": false
+        },
         "orders_customer_idx": {
           "name": "orders_customer_idx",
           "columns": [
@@ -3642,6 +3969,19 @@
           "tableTo": "pos_register_sessions",
           "columnsFrom": [
             "register_session_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "orders_terminal_id_pos_terminals_id_fk": {
+          "name": "orders_terminal_id_pos_terminals_id_fk",
+          "tableFrom": "orders",
+          "tableTo": "pos_terminals",
+          "columnsFrom": [
+            "terminal_id"
           ],
           "columnsTo": [
             "id"
@@ -3886,6 +4226,214 @@
             "id"
           ],
           "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "pos_device_activation_attempts": {
+      "name": "pos_device_activation_attempts",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "ip_hash": {
+          "name": "ip_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "attempted_at": {
+          "name": "attempted_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "pos_device_activation_attempts_ip_time_idx": {
+          "name": "pos_device_activation_attempts_ip_time_idx",
+          "columns": [
+            "ip_hash",
+            "attempted_at"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "pos_device_registrations": {
+      "name": "pos_device_registrations",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "terminal_id": {
+          "name": "terminal_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "token_hash": {
+          "name": "token_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "last_seen_at": {
+          "name": "last_seen_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "device_type": {
+          "name": "device_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'unknown'"
+        },
+        "platform": {
+          "name": "platform",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'Unknown'"
+        },
+        "platform_version": {
+          "name": "platform_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "''"
+        },
+        "browser": {
+          "name": "browser",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'Unknown'"
+        },
+        "browser_version": {
+          "name": "browser_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "''"
+        },
+        "model": {
+          "name": "model",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "''"
+        },
+        "user_agent": {
+          "name": "user_agent",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "''"
+        },
+        "client_ip_hash": {
+          "name": "client_ip_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "''"
+        },
+        "client_metadata": {
+          "name": "client_metadata",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'{}'"
+        }
+      },
+      "indexes": {
+        "pos_device_registrations_token_hash_unique": {
+          "name": "pos_device_registrations_token_hash_unique",
+          "columns": [
+            "token_hash"
+          ],
+          "isUnique": true
+        },
+        "pos_device_registrations_terminal_active_unique": {
+          "name": "pos_device_registrations_terminal_active_unique",
+          "columns": [
+            "terminal_id"
+          ],
+          "isUnique": true,
+          "where": "\"pos_device_registrations\".\"revoked_at\" is null"
+        },
+        "pos_device_registrations_expiry_idx": {
+          "name": "pos_device_registrations_expiry_idx",
+          "columns": [
+            "expires_at"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "pos_device_registrations_terminal_id_pos_terminals_id_fk": {
+          "name": "pos_device_registrations_terminal_id_pos_terminals_id_fk",
+          "tableFrom": "pos_device_registrations",
+          "tableTo": "pos_terminals",
+          "columnsFrom": [
+            "terminal_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
           "onUpdate": "no action"
         }
       },
@@ -4218,6 +4766,180 @@
           "tableTo": "users",
           "columnsFrom": [
             "closed_by_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "pos_terminals": {
+      "name": "pos_terminals",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "restaurant_id": {
+          "name": "restaurant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "branch_id": {
+          "name": "branch_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_by_id": {
+          "name": "created_by_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "code": {
+          "name": "code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "enabled": {
+          "name": "enabled",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": true
+        },
+        "activation_code_hash": {
+          "name": "activation_code_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "activation_code_ciphertext": {
+          "name": "activation_code_ciphertext",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "activation_code_expires_at": {
+          "name": "activation_code_expires_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "activation_code_used_at": {
+          "name": "activation_code_used_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "deleted_at": {
+          "name": "deleted_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(cast(unixepoch('subsecond') * 1000 as integer))"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(cast(unixepoch('subsecond') * 1000 as integer))"
+        }
+      },
+      "indexes": {
+        "pos_terminals_activation_code_hash_unique": {
+          "name": "pos_terminals_activation_code_hash_unique",
+          "columns": [
+            "activation_code_hash"
+          ],
+          "isUnique": true
+        },
+        "pos_terminals_restaurant_code_unique": {
+          "name": "pos_terminals_restaurant_code_unique",
+          "columns": [
+            "restaurant_id",
+            "lower(trim(\"code\"))"
+          ],
+          "isUnique": true
+        },
+        "pos_terminals_branch_idx": {
+          "name": "pos_terminals_branch_idx",
+          "columns": [
+            "branch_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "pos_terminals_restaurant_id_restaurants_id_fk": {
+          "name": "pos_terminals_restaurant_id_restaurants_id_fk",
+          "tableFrom": "pos_terminals",
+          "tableTo": "restaurants",
+          "columnsFrom": [
+            "restaurant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "pos_terminals_branch_id_restaurants_id_fk": {
+          "name": "pos_terminals_branch_id_restaurants_id_fk",
+          "tableFrom": "pos_terminals",
+          "tableTo": "restaurants",
+          "columnsFrom": [
+            "branch_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "pos_terminals_created_by_id_users_id_fk": {
+          "name": "pos_terminals_created_by_id_users_id_fk",
+          "tableFrom": "pos_terminals",
+          "tableTo": "users",
+          "columnsFrom": [
+            "created_by_id"
           ],
           "columnsTo": [
             "id"
@@ -4950,6 +5672,14 @@
           "autoincrement": false,
           "default": "'Africa/Mogadishu'"
         },
+        "time_format": {
+          "name": "time_format",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'24h'"
+        },
         "opening_hours": {
           "name": "opening_hours",
           "type": "text",
@@ -4974,6 +5704,13 @@
           "autoincrement": false,
           "default": true
         },
+        "disabled_at": {
+          "name": "disabled_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "storefront_style": {
           "name": "storefront_style",
           "type": "text",
@@ -4981,6 +5718,22 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'showcase'"
+        },
+        "storefront_brand_color": {
+          "name": "storefront_brand_color",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'#6B5B95'"
+        },
+        "storefront_accent_color": {
+          "name": "storefront_accent_color",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'#FF6E61'"
         },
         "created_at": {
           "name": "created_at",
@@ -5967,6 +6720,28 @@
     "columns": {}
   },
   "internal": {
-    "indexes": {}
+    "indexes": {
+      "categories_restaurant_english_name_unique": {
+        "columns": {
+          "lower(trim(\"name\" ->> '$.en'))": {
+            "isExpression": true
+          }
+        }
+      },
+      "items_restaurant_english_name_unique": {
+        "columns": {
+          "lower(trim(\"name\" ->> '$.en'))": {
+            "isExpression": true
+          }
+        }
+      },
+      "pos_terminals_restaurant_code_unique": {
+        "columns": {
+          "lower(trim(\"code\"))": {
+            "isExpression": true
+          }
+        }
+      }
+    }
   }
 }

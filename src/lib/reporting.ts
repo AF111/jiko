@@ -108,6 +108,46 @@ export function costOfGoodsSoldSummary(
 	};
 }
 
+export function orderFinancialSummary(input: {
+	total: number;
+	taxAmount: number;
+	refundedAmount: number;
+	lines: ReadonlyArray<{
+		quantity: number;
+		unitCost: number;
+		refundedQuantity: number;
+	}>;
+}) {
+	const netCollected = Math.max(0, input.total - input.refundedAmount);
+	const netTax =
+		input.total > 0
+			? Math.round((input.taxAmount * netCollected) / input.total)
+			: 0;
+	const grossCostOfGoodsSold = input.lines.reduce(
+		(total, line) => total + line.unitCost * line.quantity,
+		0,
+	);
+	const returnedCostOfGoodsSold = input.lines.reduce(
+		(total, line) =>
+			total + line.unitCost * Math.min(line.quantity, line.refundedQuantity),
+		0,
+	);
+	const cost = costOfGoodsSoldSummary(
+		grossCostOfGoodsSold,
+		returnedCostOfGoodsSold,
+	);
+	const netRevenue = netCollected - netTax;
+	const grossProfit = netRevenue - cost.net;
+	return {
+		netRevenue,
+		grossCostOfGoodsSold: cost.gross,
+		returnedCostOfGoodsSold: cost.returned,
+		costOfGoodsSold: cost.net,
+		grossProfit,
+		grossMarginPercentage: reportPercentage(grossProfit, netRevenue),
+	};
+}
+
 export function expenseTotals(
 	rows: readonly ExpenseAmountRow[],
 ): ExpenseTotals {

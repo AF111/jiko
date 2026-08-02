@@ -46,6 +46,7 @@ import {
 	costOfGoodsSoldSummary,
 	expenseTotals,
 	financialSummary,
+	orderFinancialSummary,
 	reportItemKey,
 	reportPercentage,
 } from './reporting.ts';
@@ -1369,6 +1370,31 @@ describe('financial reporting rules', () => {
 		assert.equal(reportPercentage(100, 0), null);
 		assert.equal(reportPercentage(-100, -50), null);
 		assert.equal(reportPercentage(50, 200), 25);
+	});
+
+	it('calculates order cost, profit, and margin after tax and item returns', () => {
+		assert.deepEqual(
+			orderFinancialSummary({
+				total: 1000,
+				taxAmount: 100,
+				refundedAmount: 500,
+				lines: [
+					{
+						quantity: 2,
+						unitCost: 200,
+						refundedQuantity: 1,
+					},
+				],
+			}),
+			{
+				netRevenue: 450,
+				grossCostOfGoodsSold: 400,
+				returnedCostOfGoodsSold: 200,
+				costOfGoodsSold: 200,
+				grossProfit: 250,
+				grossMarginPercentage: 55.56,
+			},
+		);
 	});
 });
 

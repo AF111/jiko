@@ -19,7 +19,7 @@ import {
 	sum,
 	type SQL,
 } from 'drizzle-orm';
-import { ulid } from 'ulidx';
+import { isValid as isValidUlid, ulid } from 'ulidx';
 import { z } from 'zod';
 import { db } from '#/db';
 import { sessions, users } from '#/db/auth-schema';
@@ -60,7 +60,6 @@ import {
 } from '#/db/schema';
 import {
 	configuredItemPricing,
-	datedTerminalOrderReference,
 	includedTaxAmount,
 	isOrderFulfilled,
 	itemRefundAllocation,
@@ -78,6 +77,7 @@ import {
 	staffCanAccessBranch,
 	toMinorUnits,
 } from '#/lib/business-rules';
+import { orderFinancialSummary } from '#/lib/reporting';
 import { writeAuditLogBestEffort } from '#/lib/audit-log.server';
 import { isStockConstraintFailure } from '#/lib/db-errors';
 import {
@@ -129,6 +129,28 @@ import {
 	effectivePaymentMethods,
 	paymentConfigurationsForMethod,
 } from '#/lib/payment-settings.server';
+import {
+	encodePosOfflineValue,
+	isReplicatedPosOrderCreationTimeConflict,
+	isSamePosOfflineOrderBasePayload,
+	isValidPosOfflineOrderTimestamps,
+	isValidTerminalOrderIdentity,
+	posCustomerReplicaDocumentSchema,
+	posOfflineOrderPayloadSchema,
+	posOfflineWorkflowPlan,
+	posOfflineWorkflowStateForOrder,
+	posOfflineWorkflowStateFromPreview,
+	posOrderReplicaDocumentSchema,
+	posReplicationCustomerRowSchema,
+	posReplicationOrderRowSchema,
+	shouldSettleReplicatedPosOrder,
+	terminalOrderReference,
+	terminalOrderSequence,
+	type PosCustomerReplicaDocument,
+	type PosOfflineOrderPayload,
+	type PosOfflineWorkflowState,
+	type PosOrderReplicaDocument,
+} from '#/lib/pos-offline';
 import {
 	requireBranch,
 	requirePermission,
@@ -451,141 +473,331 @@ async function nextOrderNumber(restaurantId: string, orderDate: string) {
 	return rows[0]?.value ?? 1;
 }
 
-async function orderBundle(order: typeof orders.$inferSelect) {
-	// This detail view used to burst ten reads in parallel. On D1 that can
-	// intermittently reject the request and appear as a random POS 500.
-	const customer = order.customerId
-		? await db.query.customers.findFirst({
-				where: eq(customers.id, order.customerId),
-			})
-		: null;
-	const floor = order.floorId
-		? await db.query.diningFloors.findFirst({
-				where: eq(diningFloors.id, order.floorId),
-			})
-		: null;
-	const table = order.tableId
-		? await db.query.diningTables.findFirst({
-				where: eq(diningTables.id, order.tableId),
-			})
-		: null;
-	const cashier = order.cashierId
-		? await db.query.users.findFirst({ where: eq(users.id, order.cashierId) })
-		: null;
-	const lineRows = await db
-		.select({ line: orderLines, itemSlug: items.slug })
-		.from(orderLines)
-		.leftJoin(items, eq(items.id, orderLines.itemId))
-		.where(eq(orderLines.orderId, order.id));
-	const lines = lineRows.map(({ line, itemSlug }) => ({ ...line, itemSlug }));
-	const modifiers = lines.length
+async function latestTerminalOrderSequence(
+	terminalId: string,
+	terminalCode: string,
+	orderDate: string,
+) {
+	const rows = await db
+		.select({ orderRef: orders.orderRef })
+		.from(orders)
+		.where(
+			and(
+				eq(orders.terminalId, terminalId),
+				eq(orders.orderDate, orderDate),
+				isNotNull(orders.orderRef),
+			),
+		);
+	return rows.reduce(
+		(latest, row) =>
+			Math.max(
+				latest,
+				terminalOrderSequence(row.orderRef, orderDate, terminalCode) ?? 0,
+			),
+		0,
+	);
+}
+
+async function orderBundles(orderRows: Array<typeof orders.$inferSelect>) {
+	if (!orderRows.length) return [];
+	const orderIds = orderRows.map((order) => order.id);
+	const customerIds = [
+		...new Set(
+			orderRows.flatMap((order) =>
+				order.customerId ? [order.customerId] : [],
+			),
+		),
+	];
+	const floorIds = [
+		...new Set(
+			orderRows.flatMap((order) => (order.floorId ? [order.floorId] : [])),
+		),
+	];
+	const tableIds = [
+		...new Set(
+			orderRows.flatMap((order) => (order.tableId ? [order.tableId] : [])),
+		),
+	];
+	const cashierIds = [
+		...new Set(
+			orderRows.flatMap((order) => (order.cashierId ? [order.cashierId] : [])),
+		),
+	];
+	const customerRows = customerIds.length
 		? await db
 				.select()
-				.from(orderLineModifiers)
-				.where(
-					inArray(
-						orderLineModifiers.orderLineId,
-						lines.map((line) => line.id),
-					),
-				)
+				.from(customers)
+				.where(inArray(customers.id, customerIds))
 		: [];
-	const payments = await db
-		.select()
-		.from(orderPayments)
-		.where(eq(orderPayments.orderId, order.id))
-		.orderBy(asc(orderPayments.createdAt));
-	const lineRefundRows = lines.length
+	const floorRows = floorIds.length
 		? await db
 				.select()
-				.from(orderLineRefunds)
-				.where(
-					inArray(
-						orderLineRefunds.orderLineId,
-						lines.map((line) => line.id),
-					),
-				)
+				.from(diningFloors)
+				.where(inArray(diningFloors.id, floorIds))
 		: [];
-	const refundRows = await db
-		.select()
-		.from(orderRefunds)
-		.where(eq(orderRefunds.orderId, order.id))
-		.orderBy(desc(orderRefunds.createdAt));
-	const pendingIntent =
-		order.paymentStatus === 'awaiting_payment'
-			? await db.query.paymentIntents.findFirst({
-					where: and(
-						eq(paymentIntents.orderId, order.id),
-						eq(paymentIntents.restaurantId, order.restaurantId),
-						eq(paymentIntents.status, 'pending'),
-					),
-				})
-			: null;
-	const refundCashiers = refundRows.length
+	const tableRows = tableIds.length
+		? await db
+				.select()
+				.from(diningTables)
+				.where(inArray(diningTables.id, tableIds))
+		: [];
+	const cashierRows = cashierIds.length
 		? await db
 				.select({ id: users.id, name: users.name })
 				.from(users)
+				.where(inArray(users.id, cashierIds))
+		: [];
+	const allLineRows = await db
+		.select({ line: orderLines, itemSlug: items.slug })
+		.from(orderLines)
+		.leftJoin(items, eq(items.id, orderLines.itemId))
+		.where(inArray(orderLines.orderId, orderIds));
+	const allModifiers = allLineRows.length
+		? await db
+				.select({ modifier: orderLineModifiers })
+				.from(orderLineModifiers)
+				.innerJoin(
+					orderLines,
+					eq(orderLines.id, orderLineModifiers.orderLineId),
+				)
+				.where(inArray(orderLines.orderId, orderIds))
+				.then((rows) => rows.map(({ modifier }) => modifier))
+		: [];
+	const allPayments = await db
+		.select()
+		.from(orderPayments)
+		.where(inArray(orderPayments.orderId, orderIds))
+		.orderBy(asc(orderPayments.createdAt));
+	const allLineRefundRows = allLineRows.length
+		? await db
+				.select({ refund: orderLineRefunds })
+				.from(orderLineRefunds)
+				.innerJoin(orderLines, eq(orderLines.id, orderLineRefunds.orderLineId))
+				.where(inArray(orderLines.orderId, orderIds))
+				.then((rows) => rows.map(({ refund }) => refund))
+		: [];
+	const allRefundRows = await db
+		.select()
+		.from(orderRefunds)
+		.where(inArray(orderRefunds.orderId, orderIds))
+		.orderBy(desc(orderRefunds.createdAt));
+	const pendingIntentOrderIds = orderRows
+		.filter((order) => order.paymentStatus === 'awaiting_payment')
+		.map((order) => order.id);
+	const pendingIntents = pendingIntentOrderIds.length
+		? await db
+				.select()
+				.from(paymentIntents)
 				.where(
-					inArray(
-						users.id,
-						refundRows.map((refund) => refund.cashierId),
+					and(
+						inArray(paymentIntents.orderId, pendingIntentOrderIds),
+						eq(paymentIntents.status, 'pending'),
 					),
 				)
 		: [];
-	return {
-		...order,
-		customer: customer ?? null,
-		floor: floor ?? null,
-		table: table ?? null,
-		cashier: cashier ? { id: cashier.id, name: cashier.name } : null,
-		lines: lines.map((line) => ({
-			...line,
-			refundedQuantity: lineRefundRows
-				.filter((refund) => refund.orderLineId === line.id)
-				.reduce((total, refund) => total + refund.quantity, 0),
-			refundedAmount: lineRefundRows
-				.filter((refund) => refund.orderLineId === line.id)
-				.reduce((total, refund) => total + refund.amount, 0),
-			modifiers: modifiers.filter(
-				(modifier) => modifier.orderLineId === line.id,
-			),
-		})),
-		payments,
-		pendingPayment: pendingIntent
-			? {
-					provider: pendingIntent.provider,
-					paymentAccountId: pendingIntent.paymentAccountId,
-					providerLabel:
-						pendingIntent.paymentAccountSnapshot?.providerLabel ??
-						pendingIntent.instruction.label ??
-						paymentMethodLabel(pendingIntent.provider),
-					accountLabel:
-						pendingIntent.paymentAccountSnapshot?.accountLabel ??
-						(pendingIntent.instruction.type === 'ussd'
-							? pendingIntent.instruction.accountLabel
-							: null),
-					accountType:
-						pendingIntent.paymentAccountSnapshot?.accountType ??
-						(pendingIntent.instruction.type === 'ussd'
-							? pendingIntent.instruction.accountType
-							: null),
-					accountIdentifier:
-						pendingIntent.paymentAccountSnapshot?.accountIdentifier ??
-						(pendingIntent.instruction.type === 'ussd'
-							? pendingIntent.instruction.accountIdentifier
-							: null),
-					amount: pendingIntent.amount,
-					reference: pendingIntent.reference,
-					expiresAt: pendingIntent.expiresAt,
-				}
-			: null,
-		refunds: refundRows.map((refund) => ({
-			...refund,
-			cashier:
-				refundCashiers.find((cashier) => cashier.id === refund.cashierId) ??
+	const refundCashierIds = [
+		...new Set(allRefundRows.map((refund) => refund.cashierId)),
+	];
+	const refundCashiers = refundCashierIds.length
+		? await db
+				.select({ id: users.id, name: users.name })
+				.from(users)
+				.where(inArray(users.id, refundCashierIds))
+		: [];
+	return orderRows.map((order) => {
+		const lines = allLineRows
+			.filter(({ line }) => line.orderId === order.id)
+			.map(({ line, itemSlug }) => ({ ...line, itemSlug }));
+		const lineRefundRows = allLineRefundRows.filter((refund) =>
+			lines.some((line) => line.id === refund.orderLineId),
+		);
+		const refundRows = allRefundRows.filter(
+			(refund) => refund.orderId === order.id,
+		);
+		const pendingIntent = pendingIntents.find(
+			(intent) => intent.orderId === order.id,
+		);
+		return {
+			...order,
+			customer:
+				customerRows.find((customer) => customer.id === order.customerId) ??
 				null,
-			lines: lineRefundRows.filter((line) => line.refundId === refund.id),
-		})),
+			floor: floorRows.find((floor) => floor.id === order.floorId) ?? null,
+			table: tableRows.find((table) => table.id === order.tableId) ?? null,
+			cashier:
+				cashierRows.find((cashier) => cashier.id === order.cashierId) ?? null,
+			lines: lines.map((line) => ({
+				...line,
+				refundedQuantity: lineRefundRows
+					.filter((refund) => refund.orderLineId === line.id)
+					.reduce((total, refund) => total + refund.quantity, 0),
+				refundedAmount: lineRefundRows
+					.filter((refund) => refund.orderLineId === line.id)
+					.reduce((total, refund) => total + refund.amount, 0),
+				modifiers: allModifiers.filter(
+					(modifier) => modifier.orderLineId === line.id,
+				),
+			})),
+			payments: allPayments.filter((payment) => payment.orderId === order.id),
+			pendingPayment: pendingIntent
+				? {
+						provider: pendingIntent.provider,
+						paymentAccountId: pendingIntent.paymentAccountId,
+						providerLabel:
+							pendingIntent.paymentAccountSnapshot?.providerLabel ??
+							pendingIntent.instruction.label ??
+							paymentMethodLabel(pendingIntent.provider),
+						accountLabel:
+							pendingIntent.paymentAccountSnapshot?.accountLabel ??
+							(pendingIntent.instruction.type === 'ussd'
+								? pendingIntent.instruction.accountLabel
+								: null),
+						accountType:
+							pendingIntent.paymentAccountSnapshot?.accountType ??
+							(pendingIntent.instruction.type === 'ussd'
+								? pendingIntent.instruction.accountType
+								: null),
+						accountIdentifier:
+							pendingIntent.paymentAccountSnapshot?.accountIdentifier ??
+							(pendingIntent.instruction.type === 'ussd'
+								? pendingIntent.instruction.accountIdentifier
+								: null),
+						amount: pendingIntent.amount,
+						reference: pendingIntent.reference,
+						expiresAt: pendingIntent.expiresAt,
+					}
+				: null,
+			refunds: refundRows.map((refund) => ({
+				...refund,
+				cashier:
+					refundCashiers.find((cashier) => cashier.id === refund.cashierId) ??
+					null,
+				lines: lineRefundRows.filter((line) => line.refundId === refund.id),
+			})),
+		};
+	});
+}
+
+async function orderBundle(order: typeof orders.$inferSelect) {
+	const [bundle] = await orderBundles([order]);
+	if (!bundle) throw new Error('Order could not be loaded');
+	return bundle;
+}
+
+async function orderBundlesInBatches(
+	orderRows: Array<typeof orders.$inferSelect>,
+) {
+	const bundles: Awaited<ReturnType<typeof orderBundle>>[] = [];
+	for (let offset = 0; offset < orderRows.length; offset += 50)
+		bundles.push(...(await orderBundles(orderRows.slice(offset, offset + 50))));
+	return bundles;
+}
+
+function customerReplicaDocument(
+	customer: typeof customers.$inferSelect,
+	hasOrders: boolean,
+	serverUpdatedAt = Date.now(),
+): PosCustomerReplicaDocument {
+	return {
+		id: customer.id,
+		restaurantId: customer.restaurantId,
+		accountId: customer.accountId,
+		createdByUserId: customer.createdByUserId,
+		name: customer.name,
+		email: customer.email,
+		phone: customer.phone,
+		phoneKey: customer.phoneKey,
+		emailKey: customer.emailKey,
+		notes: customer.notes,
+		orderCount: customer.orderCount,
+		totalSpentInCents: customer.totalSpentInCents,
+		creditBalance: customer.creditBalance,
+		loyaltyPoints: customer.loyaltyPoints,
+		lifetimeLoyaltyPoints: customer.lifetimeLoyaltyPoints,
+		status: customer.status,
+		bannedAt: customer.bannedAt?.getTime() ?? null,
+		bannedByUserId: customer.bannedByUserId,
+		createdAt: customer.createdAt.getTime(),
+		serverUpdatedAt,
+		hasOrders,
+		syncStatus: 'synced',
 	};
+}
+
+async function orderReplicaDocument(
+	order: typeof orders.$inferSelect,
+	terminalCode: string,
+	providedBundle?: Awaited<ReturnType<typeof orderBundle>>,
+): Promise<PosOrderReplicaDocument | null> {
+	const sequence = terminalOrderSequence(
+		order.orderRef,
+		order.orderDate,
+		terminalCode,
+	);
+	if (!order.orderRef || !sequence) return null;
+	const bundle = providedBundle ?? (await orderBundle(order));
+	const payload = posOfflineOrderPayloadSchema.parse({
+		branchId: order.restaurantId,
+		sessionId: order.registerSessionId ?? undefined,
+		action:
+			order.status === 'held'
+				? 'hold'
+				: order.paymentStatus === 'paid'
+					? 'pay'
+					: 'send',
+		type: order.type,
+		alias: order.alias ?? '',
+		customerId: order.customerId,
+		floorId: order.floorId,
+		tableId: order.tableId,
+		notes: order.notes,
+		kitchenNotes: order.kitchenNotes,
+		discountCode: '',
+		payments: bundle.payments.map((payment) => ({
+			method: payment.method,
+			paymentAccountId: payment.paymentAccountId,
+			amount: payment.amount / 100,
+		})),
+		workflowOperations: [],
+		lines: bundle.lines.map((line) => ({
+			itemId: line.itemId,
+			quantity: line.quantity,
+			variantIds: line.modifiers.flatMap((modifier) =>
+				modifier.variantId ? [modifier.variantId] : [],
+			),
+			priceOverride:
+				line.priceOverride === null ? null : line.priceOverride / 100,
+			notes: line.notes,
+		})),
+	});
+	return {
+		id: order.id,
+		branchId: order.restaurantId,
+		terminalCode,
+		orderDate: order.orderDate,
+		sequence,
+		orderRef: order.orderRef,
+		createdAt: order.createdAt.getTime(),
+		updatedAt: order.updatedAt.getTime(),
+		serverUpdatedAt: order.updatedAt.getTime(),
+		syncStatus: 'synced',
+		payload: encodePosOfflineValue(payload),
+		preview: encodePosOfflineValue(bundle),
+	};
+}
+
+function sameReplicatedCustomerState(
+	customer: typeof customers.$inferSelect,
+	document: PosCustomerReplicaDocument,
+) {
+	return (
+		customer.name === document.name &&
+		customer.email === document.email &&
+		customer.phone === document.phone &&
+		customer.notes === document.notes &&
+		customer.status === document.status &&
+		(customer.bannedAt?.getTime() ?? null) === document.bannedAt
+	);
 }
 
 async function kitchenOrderBundle(order: typeof orders.$inferSelect) {
@@ -2142,11 +2354,46 @@ export const bootstrap = procedure
 			business.id,
 			branch.id,
 		);
+		const sequenceDate = orderDateUtc(new Date());
+		const latestSequence = await latestTerminalOrderSequence(
+			terminalRegistration.terminal.id,
+			terminalRegistration.terminal.code,
+			sequenceDate,
+		);
+		const activeOrderRows = await db
+			.select()
+			.from(orders)
+			.where(
+				and(
+					eq(orders.restaurantId, branch.id),
+					eq(orders.terminalId, terminalRegistration.terminal.id),
+					inArray(orders.status, ['held', 'open', 'completed']),
+				),
+			)
+			.orderBy(desc(orders.updatedAt));
+		const activeOrders: Awaited<ReturnType<typeof orderBundle>>[] = [];
+		const activeOrderReplicas: PosOrderReplicaDocument[] = [];
+		const activeOrderBundles = await orderBundlesInBatches(activeOrderRows);
+		for (const [index, order] of activeOrderRows.entries()) {
+			const bundle = activeOrderBundles[index];
+			if (!bundle) continue;
+			activeOrders.push(bundle);
+			const replica = await orderReplicaDocument(
+				order,
+				terminalRegistration.terminal.code,
+				bundle,
+			);
+			if (replica) activeOrderReplicas.push(replica);
+		}
 		return {
 			terminal: {
 				id: terminalRegistration.terminal.id,
 				code: terminalRegistration.terminal.code,
 				name: terminalRegistration.terminal.name,
+				sequence: {
+					orderDate: sequenceDate,
+					latest: latestSequence,
+				},
 			},
 			business: {
 				id: business.id,
@@ -2191,6 +2438,8 @@ export const bootstrap = procedure
 			tables,
 			discounts: discountRows,
 			paymentMethods,
+			activeOrders,
+			activeOrderReplicas,
 		};
 	});
 
@@ -2789,338 +3038,807 @@ export const closeRegister = procedure
 		return summary;
 	});
 
-export const saveOrder = procedure
-	.input(saveOrderInput)
-	.handler(async ({ context, input }) => {
-		const { branch, user, business, terminalRegistration } =
-			await requirePosOperator(context.headers, input.branchId);
-		const register = await requireOpenRegister(
-			branch,
-			user.id,
-			input.sessionId,
-		);
-		if (input.action === 'pay' && !input.payments.length)
-			throw new Error('Add at least one payment method');
-		if (input.action === 'pay')
-			await requireAvailablePosPaymentMethods(
-				business.id,
-				branch.id,
-				input.payments,
-			);
-		if (input.type === 'dine_in' && !input.tableId)
-			throw new Error('Choose a table for dine-in orders');
-		if (input.tableId) {
-			const table = await db.query.diningTables.findFirst({
-				where: and(
-					eq(diningTables.id, input.tableId),
-					eq(diningTables.restaurantId, branch.id),
-				),
-			});
-			if (!table) throw new Error('Table not found at this branch');
-		}
-		if (input.customerId) {
-			const customer = await db.query.customers.findFirst({
-				where: and(
-					eq(customers.id, input.customerId),
-					eq(customers.restaurantId, business.id),
-				),
-			});
-			if (!customer) throw new Error('Customer not found');
-			if (customer.status === 'banned') {
-				const alreadyAttached = input.orderId
-					? await db.query.orders.findFirst({
-							where: and(
-								eq(orders.id, input.orderId),
-								eq(orders.restaurantId, branch.id),
-								eq(orders.cashierId, user.id),
-								eq(orders.customerId, customer.id),
-								eq(orders.status, 'held'),
-							),
-							columns: { id: true },
-						})
-					: null;
-				if (!alreadyAttached)
-					throw new ORPCError('FORBIDDEN', {
-						message: 'Banned customers cannot be attached to new orders',
-					});
-			}
-		}
-		const { resolved, requestedStock, groupMap } = await resolveOrderLines(
-			branch.id,
-			input.lines,
-		);
-		const discount = await resolveDiscount(
+type ReplicatedOrderIdentity = {
+	id: string;
+	orderDate: string;
+	orderRef: string;
+	sequence: number;
+	createdAt: number;
+};
+
+async function savePosOrder(
+	context: ORPCContext,
+	input: z.infer<typeof saveOrderInput>,
+	replicatedIdentity?: ReplicatedOrderIdentity,
+) {
+	const { branch, user, business, terminalRegistration } =
+		await requirePosOperator(context.headers, input.branchId);
+	const register = await requireOpenRegister(branch, user.id, input.sessionId);
+	if (input.action === 'pay' && !input.payments.length)
+		throw new Error('Add at least one payment method');
+	if (input.action === 'pay')
+		await requireAvailablePosPaymentMethods(
 			business.id,
 			branch.id,
-			input.discountCode,
+			input.payments,
 		);
-		const totals = posOrderTotals(
-			resolved.map((line) => ({
-				quantity: line.quantity,
-				unitPrice: line.unitPrice,
-			})),
-			discount,
-		);
-		const taxAmount = includedTaxAmount(totals.total, business.taxRate);
-		const paymentAllocations =
-			input.action === 'pay'
-				? resolvedPaymentAllocations(totals.total, input.payments)
-				: [];
-		let existing: typeof orders.$inferSelect | undefined;
-		if (input.orderId) {
-			existing = await db.query.orders.findFirst({
-				where: and(
-					eq(orders.id, input.orderId),
-					eq(orders.restaurantId, branch.id),
-					eq(orders.cashierId, user.id),
-					eq(orders.status, 'held'),
-				),
-			});
-			if (!existing) throw new Error('Held order not found');
+	if (input.type === 'dine_in' && !input.tableId)
+		throw new Error('Choose a table for dine-in orders');
+	if (input.tableId) {
+		const table = await db.query.diningTables.findFirst({
+			where: and(
+				eq(diningTables.id, input.tableId),
+				eq(diningTables.restaurantId, branch.id),
+			),
+		});
+		if (!table) throw new Error('Table not found at this branch');
+	}
+	if (input.customerId) {
+		const customer = await db.query.customers.findFirst({
+			where: and(
+				eq(customers.id, input.customerId),
+				eq(customers.restaurantId, business.id),
+			),
+		});
+		if (!customer) throw new Error('Customer not found');
+		if (customer.status === 'banned') {
+			const alreadyAttached = input.orderId
+				? await db.query.orders.findFirst({
+						where: and(
+							eq(orders.id, input.orderId),
+							eq(orders.restaurantId, branch.id),
+							eq(orders.cashierId, user.id),
+							eq(orders.customerId, customer.id),
+							eq(orders.status, 'held'),
+						),
+						columns: { id: true },
+					})
+				: null;
+			if (!alreadyAttached)
+				throw new ORPCError('FORBIDDEN', {
+					message: 'Banned customers cannot be attached to new orders',
+				});
 		}
-		const orderId = existing?.id ?? ulid();
-		const orderDate = existing?.orderDate ?? orderDateUtc(new Date());
-		const orderNumber =
-			existing?.orderNumber ?? (await nextOrderNumber(branch.id, orderDate));
-		const orderRef =
-			existing?.orderRef ??
-			datedTerminalOrderReference(
+	}
+	const { resolved, requestedStock, groupMap } = await resolveOrderLines(
+		branch.id,
+		input.lines,
+	);
+	const discount = await resolveDiscount(
+		business.id,
+		branch.id,
+		input.discountCode,
+	);
+	const totals = posOrderTotals(
+		resolved.map((line) => ({
+			quantity: line.quantity,
+			unitPrice: line.unitPrice,
+		})),
+		discount,
+	);
+	const taxAmount = includedTaxAmount(totals.total, business.taxRate);
+	const paymentAllocations =
+		input.action === 'pay'
+			? resolvedPaymentAllocations(totals.total, input.payments)
+			: [];
+	let existing: typeof orders.$inferSelect | undefined;
+	if (input.orderId) {
+		existing = await db.query.orders.findFirst({
+			where: and(
+				eq(orders.id, input.orderId),
+				eq(orders.restaurantId, branch.id),
+				eq(orders.cashierId, user.id),
+				eq(orders.status, 'held'),
+			),
+		});
+		if (!existing) throw new Error('Held order not found');
+	}
+	const orderId = existing?.id ?? replicatedIdentity?.id ?? ulid();
+	const orderDate =
+		existing?.orderDate ??
+		replicatedIdentity?.orderDate ??
+		orderDateUtc(new Date());
+	const orderNumber =
+		existing?.orderNumber ?? (await nextOrderNumber(branch.id, orderDate));
+	const sequence = existing?.orderRef
+		? (terminalOrderSequence(
+				existing.orderRef,
 				orderDate,
 				terminalRegistration.terminal.code,
-				orderNumber,
-			);
-		const committing = input.action !== 'hold';
-		const orderValues = {
-			restaurantId: branch.id,
-			cashierId: user.id,
-			registerSessionId: register?.id ?? null,
-			terminalId: existing?.terminalId ?? terminalRegistration.terminal.id,
-			customerId: input.customerId,
-			floorId: input.type === 'dine_in' ? input.floorId : null,
-			tableId: input.type === 'dine_in' ? input.tableId : null,
+			) ?? replicatedIdentity?.sequence)
+		: (replicatedIdentity?.sequence ??
+			(await latestTerminalOrderSequence(
+				terminalRegistration.terminal.id,
+				terminalRegistration.terminal.code,
+				orderDate,
+			)) + 1);
+	if (!sequence)
+		throw new ORPCError('BAD_REQUEST', {
+			message: 'The terminal order sequence is invalid',
+		});
+	const orderRef =
+		existing?.orderRef ??
+		replicatedIdentity?.orderRef ??
+		terminalOrderReference(
 			orderDate,
-			orderNumber,
+			terminalRegistration.terminal.code,
+			sequence,
+		);
+	if (
+		!isValidTerminalOrderIdentity({
 			orderRef,
-			alias: input.alias || null,
-			type: input.type,
-			workflow: 'pay_later' as const,
-			status:
-				input.action === 'hold'
-					? ('held' as const)
-					: input.action === 'pay'
-						? ('settling' as const)
-						: ('open' as const),
-			kitchenStatus: input.action === 'hold' ? null : ('to_cook' as const),
-			notes: input.notes,
-			kitchenNotes: input.kitchenNotes,
-			subtotal: totals.subtotal,
-			discountId: discount?.id ?? null,
-			discountCode: discount?.code ?? null,
-			discountAmount: totals.discountAmount,
-			taxAmount,
-			total: totals.total,
-			inventoryCommitted: committing,
-			sentAt: committing ? new Date() : null,
-		};
-		const lineValues = resolved.map((line) => ({
-			id: line.id,
-			orderId,
-			itemId: line.item.id,
-			itemName: line.item.name,
-			quantity: line.quantity,
-			basePrice: line.basePrice,
-			unitCost: line.resolvedCostPrice,
-			unitPrice: line.unitPrice,
-			priceOverride: line.priceOverride,
-			inventoryTracked: committing && line.assignment.trackInventory,
-			notes: line.notes,
-			lineTotal: line.lineTotal,
-		}));
-		const modifierValues = resolved.flatMap((line) =>
-			line.selected.map((variant) => {
-				const group = groupMap.get(variant.groupId);
-				if (!group) throw new Error('Option group not found');
-				return {
-					id: ulid(),
-					orderLineId: line.id,
-					variantId: variant.id,
-					groupName: group.name,
-					variantName: variant.name,
-					price: variant.salePrice ?? 0,
-				};
-			}),
+			orderDate,
+			terminalCode: terminalRegistration.terminal.code,
+			sequence,
+		})
+	)
+		throw new ORPCError('BAD_REQUEST', {
+			message: 'The terminal order reference is invalid',
+		});
+	if (!existing) {
+		const latestSequence = await latestTerminalOrderSequence(
+			terminalRegistration.terminal.id,
+			terminalRegistration.terminal.code,
+			orderDate,
 		);
-		const stockWrites = committing
-			? [...requestedStock].flatMap(([itemId, quantity]) => {
-					const assignment = resolved.find(
-						(line) => line.item.id === itemId,
-					)?.assignment;
-					if (!assignment?.trackInventory) return [];
-					return guardedInventoryDeduction({
-						assignmentId: assignment.id,
-						itemId,
-						branchId: branch.id,
-						quantity,
-					});
-				})
-			: [];
-		const registerStillOpen = exists(
-			db
-				.select({ id: posRegisterSessions.id })
-				.from(posRegisterSessions)
-				.where(
-					and(
-						eq(posRegisterSessions.id, register.id),
-						eq(posRegisterSessions.restaurantId, branch.id),
-						eq(posRegisterSessions.openedById, user.id),
-						eq(posRegisterSessions.status, 'open'),
-					),
+		if (sequence !== latestSequence + 1)
+			throw new ORPCError('CONFLICT', {
+				message: `Expected terminal sequence ${latestSequence + 1}, received ${sequence}`,
+			});
+	}
+	const committing = input.action !== 'hold';
+	const orderValues = {
+		restaurantId: branch.id,
+		cashierId: user.id,
+		registerSessionId: register?.id ?? null,
+		terminalId: existing?.terminalId ?? terminalRegistration.terminal.id,
+		customerId: input.customerId,
+		floorId: input.type === 'dine_in' ? input.floorId : null,
+		tableId: input.type === 'dine_in' ? input.tableId : null,
+		orderDate,
+		orderNumber,
+		orderRef,
+		alias: input.alias || null,
+		type: input.type,
+		workflow: 'pay_later' as const,
+		status:
+			input.action === 'hold'
+				? ('held' as const)
+				: input.action === 'pay'
+					? ('settling' as const)
+					: ('open' as const),
+		kitchenStatus: input.action === 'hold' ? null : ('to_cook' as const),
+		notes: input.notes,
+		kitchenNotes: input.kitchenNotes,
+		subtotal: totals.subtotal,
+		discountId: discount?.id ?? null,
+		discountCode: discount?.code ?? null,
+		discountAmount: totals.discountAmount,
+		taxAmount,
+		total: totals.total,
+		inventoryCommitted: committing,
+		sentAt: committing ? new Date() : null,
+		...(replicatedIdentity
+			? { createdAt: new Date(replicatedIdentity.createdAt) }
+			: {}),
+	};
+	const lineValues = resolved.map((line) => ({
+		id: line.id,
+		orderId,
+		itemId: line.item.id,
+		itemName: line.item.name,
+		quantity: line.quantity,
+		basePrice: line.basePrice,
+		unitCost: line.resolvedCostPrice,
+		unitPrice: line.unitPrice,
+		priceOverride: line.priceOverride,
+		inventoryTracked: committing && line.assignment.trackInventory,
+		notes: line.notes,
+		lineTotal: line.lineTotal,
+	}));
+	const modifierValues = resolved.flatMap((line) =>
+		line.selected.map((variant) => {
+			const group = groupMap.get(variant.groupId);
+			if (!group) throw new Error('Option group not found');
+			return {
+				id: ulid(),
+				orderLineId: line.id,
+				variantId: variant.id,
+				groupName: group.name,
+				variantName: variant.name,
+				price: variant.salePrice ?? 0,
+			};
+		}),
+	);
+	const stockWrites = committing
+		? [...requestedStock].flatMap(([itemId, quantity]) => {
+				const assignment = resolved.find(
+					(line) => line.item.id === itemId,
+				)?.assignment;
+				if (!assignment?.trackInventory) return [];
+				return guardedInventoryDeduction({
+					assignmentId: assignment.id,
+					itemId,
+					branchId: branch.id,
+					quantity,
+				});
+			})
+		: [];
+	const registerStillOpen = exists(
+		db
+			.select({ id: posRegisterSessions.id })
+			.from(posRegisterSessions)
+			.where(
+				and(
+					eq(posRegisterSessions.id, register.id),
+					eq(posRegisterSessions.restaurantId, branch.id),
+					eq(posRegisterSessions.openedById, user.id),
+					eq(posRegisterSessions.status, 'open'),
 				),
-		);
-		const guardedExistingStatus = existing
-			? and(
-					eq(orders.status, 'held'),
-					eq(orders.cashierId, user.id),
-					eq(orders.updatedAt, existing.updatedAt),
-					registerStillOpen,
-				)
-			: undefined;
-		const orderWrite = existing
-			? db
-					.update(orders)
-					.set({
-						...orderValues,
-						status: sql<
-							typeof orderValues.status
-						>`case when ${guardedExistingStatus} then ${orderValues.status} else null end`,
-					})
-					.where(
-						and(eq(orders.id, orderId), eq(orders.restaurantId, branch.id)),
-					)
-			: db.insert(orders).values({
-					id: orderId,
+			),
+	);
+	const guardedExistingStatus = existing
+		? and(
+				eq(orders.status, 'held'),
+				eq(orders.cashierId, user.id),
+				eq(orders.updatedAt, existing.updatedAt),
+				registerStillOpen,
+			)
+		: undefined;
+	const orderWrite = existing
+		? db
+				.update(orders)
+				.set({
 					...orderValues,
 					status: sql<
 						typeof orderValues.status
-					>`case when ${registerStillOpen} then ${orderValues.status} else null end`,
-				});
-		try {
-			await db.batch([
-				orderWrite,
-				...(existing
-					? [db.delete(orderLines).where(eq(orderLines.orderId, orderId))]
-					: []),
-				db.insert(orderLines).values(lineValues),
-				...(modifierValues.length
-					? [db.insert(orderLineModifiers).values(modifierValues)]
-					: []),
-				...stockWrites,
-				...(committing && discount
-					? [
-							db
-								.update(discounts)
-								.set({ usageCount: sql`${discounts.usageCount} + 1` })
-								.where(eq(discounts.id, discount.id)),
-						]
-					: []),
-			]);
-		} catch (cause) {
-			const latestRegister = await db.query.posRegisterSessions.findFirst({
-				where: and(
-					eq(posRegisterSessions.id, register.id),
-					eq(posRegisterSessions.restaurantId, branch.id),
-				),
+					>`case when ${guardedExistingStatus} then ${orderValues.status} else null end`,
+				})
+				.where(and(eq(orders.id, orderId), eq(orders.restaurantId, branch.id)))
+		: db.insert(orders).values({
+				id: orderId,
+				...orderValues,
+				status: sql<
+					typeof orderValues.status
+				>`case when ${registerStillOpen} then ${orderValues.status} else null end`,
 			});
-			if (!latestRegister || latestRegister.status !== 'open')
-				throw new ORPCError('CONFLICT', {
-					message:
-						'This register is closing or already closed. Reopen a register before saving the order',
+	try {
+		await db.batch([
+			orderWrite,
+			...(existing
+				? [db.delete(orderLines).where(eq(orderLines.orderId, orderId))]
+				: []),
+			db.insert(orderLines).values(lineValues),
+			...(modifierValues.length
+				? [db.insert(orderLineModifiers).values(modifierValues)]
+				: []),
+			...stockWrites,
+			...(committing && discount
+				? [
+						db
+							.update(discounts)
+							.set({ usageCount: sql`${discounts.usageCount} + 1` })
+							.where(eq(discounts.id, discount.id)),
+					]
+				: []),
+		]);
+	} catch (cause) {
+		const latestRegister = await db.query.posRegisterSessions.findFirst({
+			where: and(
+				eq(posRegisterSessions.id, register.id),
+				eq(posRegisterSessions.restaurantId, branch.id),
+			),
+		});
+		if (!latestRegister || latestRegister.status !== 'open')
+			throw new ORPCError('CONFLICT', {
+				message:
+					'This register is closing or already closed. Reopen a register before saving the order',
+			});
+		if (isStockConstraintFailure(cause))
+			throw new ORPCError('CONFLICT', {
+				message:
+					'One or more items just went out of stock. Review the order and try again',
+			});
+		throw cause;
+	}
+	let order = await db.query.orders.findFirst({
+		where: and(eq(orders.id, orderId), eq(orders.restaurantId, branch.id)),
+	});
+	if (!order) throw new Error('Order could not be loaded');
+	if (input.action === 'pay') {
+		try {
+			await recordPayments({
+				order,
+				cashierId: user.id,
+				registerSessionId: register?.id ?? null,
+				allocations: paymentAllocations,
+			});
+		} catch (cause) {
+			const paymentStateMatches = and(
+				eq(orders.status, 'settling'),
+				eq(orders.paymentStatus, 'unpaid'),
+				eq(orders.inventoryCommitted, true),
+				eq(orders.updatedAt, order.updatedAt),
+			);
+			try {
+				await db.batch([
+					db
+						.update(orders)
+						.set({
+							status: sql<'held'>`case when ${paymentStateMatches} then 'held' else null end`,
+							kitchenStatus: null,
+							inventoryCommitted: false,
+							sentAt: null,
+						})
+						.where(
+							and(eq(orders.id, order.id), eq(orders.restaurantId, branch.id)),
+						),
+					...[...requestedStock].flatMap(([itemId, quantity]) => {
+						const assignment = resolved.find(
+							(line) => line.item.id === itemId,
+						)?.assignment;
+						if (!assignment?.trackInventory) return [];
+						return [
+							db
+								.update(itemBranches)
+								.set({
+									stock: sql`${itemBranches.stock} + ${quantity}`,
+								})
+								.where(
+									and(
+										eq(itemBranches.id, assignment.id),
+										eq(itemBranches.restaurantId, branch.id),
+									),
+								),
+						];
+					}),
+					...(discount
+						? [
+								db
+									.update(discounts)
+									.set({
+										usageCount: sql`max(0, ${discounts.usageCount} - 1)`,
+									})
+									.where(eq(discounts.id, discount.id)),
+							]
+						: []),
+				]);
+			} catch (compensationCause) {
+				console.error('[Jiko] POS payment compensation was not applied', {
+					orderId: order.id,
+					cause: compensationCause,
 				});
-			if (isStockConstraintFailure(cause))
-				throw new ORPCError('CONFLICT', {
-					message:
-						'One or more items just went out of stock. Review the order and try again',
-				});
+			}
 			throw cause;
 		}
-		let order = await db.query.orders.findFirst({
+		order = (await db.query.orders.findFirst({
 			where: and(eq(orders.id, orderId), eq(orders.restaurantId, branch.id)),
+		})) as typeof order;
+	}
+	return orderBundle(order);
+}
+
+export const saveOrder = procedure
+	.input(saveOrderInput)
+	.handler(({ context, input }) => savePosOrder(context, input));
+
+export const replicationSnapshot = procedure
+	.input(branchInput)
+	.handler(async ({ context, input }) => {
+		const { branch, business, terminalRegistration } = await requirePosOperator(
+			context.headers,
+			input.branchId,
+		);
+		const customerRows = await db
+			.select({ customer: customers, hasOrders: customerHasOrders() })
+			.from(customers)
+			.where(eq(customers.restaurantId, business.id))
+			.orderBy(desc(customers.createdAt));
+		const activeOrderRows = await db
+			.select()
+			.from(orders)
+			.where(
+				and(
+					eq(orders.restaurantId, branch.id),
+					eq(orders.terminalId, terminalRegistration.terminal.id),
+					inArray(orders.status, ['held', 'open', 'completed', 'served']),
+				),
+			)
+			.orderBy(
+				sql<number>`case when ${orders.status} in ('held', 'open') then 0 else 1 end`,
+				desc(orders.updatedAt),
+			)
+			.limit(500);
+		const orderDocuments: PosOrderReplicaDocument[] = [];
+		const activeOrderBundles = await orderBundlesInBatches(activeOrderRows);
+		for (const [index, order] of activeOrderRows.entries()) {
+			const document = await orderReplicaDocument(
+				order,
+				terminalRegistration.terminal.code,
+				activeOrderBundles[index],
+			);
+			if (document) orderDocuments.push(document);
+		}
+		const sequenceDate = orderDateUtc(new Date());
+		return {
+			serverTime: Date.now(),
+			sequence: {
+				orderDate: sequenceDate,
+				latest: await latestTerminalOrderSequence(
+					terminalRegistration.terminal.id,
+					terminalRegistration.terminal.code,
+					sequenceDate,
+				),
+			},
+			orders: orderDocuments,
+			customers: customerRows.map(({ customer, hasOrders }) =>
+				customerReplicaDocument(customer, Boolean(hasOrders)),
+			),
+		};
+	});
+
+function initialReplicatedOrderWorkflowState(
+	payload: PosOfflineOrderPayload,
+): PosOfflineWorkflowState {
+	if (payload.action === 'hold')
+		return {
+			status: 'held',
+			paymentStatus: 'unpaid',
+			kitchenStatus: null,
+		};
+	return {
+		status: 'open',
+		paymentStatus: payload.action === 'pay' ? 'paid' : 'unpaid',
+		kitchenStatus: 'to_cook',
+	};
+}
+
+function sameReplicatedOrderWorkflowState(
+	left: PosOfflineWorkflowState,
+	right: PosOfflineWorkflowState,
+) {
+	return (
+		left.status === right.status &&
+		left.paymentStatus === right.paymentStatus &&
+		left.kitchenStatus === right.kitchenStatus
+	);
+}
+
+export const pushReplicatedOrders = procedure
+	.input(
+		branchInput.extend({
+			rows: z.array(posReplicationOrderRowSchema).min(1).max(100),
+		}),
+	)
+	.handler(async ({ context, input }) => {
+		const { branch, business, terminalRegistration, user } =
+			await requirePosOperator(context.headers, input.branchId);
+		const conflicts: PosOrderReplicaDocument[] = [];
+		const rows = [...input.rows].sort((left, right) => {
+			const byDate = left.newDocumentState.orderDate.localeCompare(
+				right.newDocumentState.orderDate,
+			);
+			return (
+				byDate ||
+				left.newDocumentState.sequence - right.newDocumentState.sequence
+			);
 		});
-		if (!order) throw new Error('Order could not be loaded');
-		if (input.action === 'pay') {
-			try {
-				await recordPayments({
-					order,
-					cashierId: user.id,
-					registerSessionId: register?.id ?? null,
-					allocations: paymentAllocations,
+		for (const row of rows) {
+			const document = posOrderReplicaDocumentSchema.parse(
+				row.newDocumentState,
+			);
+			if (document._deleted)
+				throw new ORPCError('BAD_REQUEST', {
+					message: 'Replicated POS orders cannot be deleted',
 				});
-			} catch (cause) {
-				const paymentStateMatches = and(
-					eq(orders.status, 'settling'),
-					eq(orders.paymentStatus, 'unpaid'),
-					eq(orders.inventoryCommitted, true),
-					eq(orders.updatedAt, order.updatedAt),
+			if (
+				document.branchId !== branch.id ||
+				document.terminalCode !== terminalRegistration.terminal.code ||
+				!isValidUlid(document.id) ||
+				!isValidTerminalOrderIdentity({
+					orderRef: document.orderRef,
+					orderDate: document.orderDate,
+					terminalCode: terminalRegistration.terminal.code,
+					sequence: document.sequence,
+				})
+			)
+				throw new ORPCError('FORBIDDEN', {
+					message: 'This order does not belong to the registered terminal',
+				});
+			const existing = await db.query.orders.findFirst({
+				where: eq(orders.id, document.id),
+			});
+			if (
+				!isValidPosOfflineOrderTimestamps({
+					createdAt: document.createdAt,
+					updatedAt: document.updatedAt,
+				}) ||
+				document.orderDate !==
+					(existing?.orderDate ?? orderDateUtc(new Date(document.createdAt)))
+			)
+				throw new ORPCError('BAD_REQUEST', {
+					message: 'The order creation time is invalid',
+				});
+			const payload = posOfflineOrderPayloadSchema.parse(
+				JSON.parse(document.payload),
+			);
+			if (payload.branchId !== branch.id)
+				throw new ORPCError('FORBIDDEN', {
+					message: 'The order payload belongs to another location',
+				});
+			const assumedPayload = row.assumedMasterState
+				? posOfflineOrderPayloadSchema.parse(
+						JSON.parse(row.assumedMasterState.payload),
+					)
+				: null;
+			const workflowOnlyChange = Boolean(
+				existing &&
+					row.assumedMasterState &&
+					assumedPayload &&
+					payload.workflowOperations.length > 0 &&
+					isSamePosOfflineOrderBasePayload(assumedPayload, payload),
+			);
+			const serverChanged = Boolean(
+				existing &&
+					row.assumedMasterState?.serverUpdatedAt !== null &&
+					row.assumedMasterState?.serverUpdatedAt !== undefined &&
+					existing.updatedAt.getTime() !==
+						row.assumedMasterState.serverUpdatedAt,
+			);
+			if (existing) {
+				if (
+					existing.restaurantId !== branch.id ||
+					existing.terminalId !== terminalRegistration.terminal.id ||
+					existing.orderRef !== document.orderRef
+				)
+					throw new ORPCError('FORBIDDEN', {
+						message:
+							'The replicated order identity conflicts with an existing order',
+					});
+				if (
+					isReplicatedPosOrderCreationTimeConflict({
+						documentCreatedAt: document.createdAt,
+						existingCreatedAt: existing.createdAt.getTime(),
+						hasAssumedMaster: Boolean(row.assumedMasterState),
+					})
+				) {
+					const master = await orderReplicaDocument(
+						existing,
+						terminalRegistration.terminal.code,
+					);
+					if (master) conflicts.push(master);
+					continue;
+				}
+				if (serverChanged && !workflowOnlyChange) {
+					const master = await orderReplicaDocument(
+						existing,
+						terminalRegistration.terminal.code,
+					);
+					if (master) conflicts.push(master);
+					continue;
+				}
+			}
+
+			let workflowBaseState: PosOfflineWorkflowState | null = null;
+			if (workflowOnlyChange && row.assumedMasterState) {
+				workflowBaseState = posOfflineWorkflowStateFromPreview(
+					row.assumedMasterState.preview,
 				);
-				try {
-					await db.batch([
-						db
-							.update(orders)
-							.set({
-								status: sql<'held'>`case when ${paymentStateMatches} then 'held' else null end`,
-								kitchenStatus: null,
-								inventoryCommitted: false,
-								sentAt: null,
-							})
-							.where(
-								and(
-									eq(orders.id, order.id),
-									eq(orders.restaurantId, branch.id),
-								),
-							),
-						...[...requestedStock].flatMap(([itemId, quantity]) => {
-							const assignment = resolved.find(
-								(line) => line.item.id === itemId,
-							)?.assignment;
-							if (!assignment?.trackInventory) return [];
-							return [
-								db
-									.update(itemBranches)
-									.set({
-										stock: sql`${itemBranches.stock} + ${quantity}`,
-									})
-									.where(
-										and(
-											eq(itemBranches.id, assignment.id),
-											eq(itemBranches.restaurantId, branch.id),
-										),
-									),
-							];
-						}),
-						...(discount
-							? [
-									db
-										.update(discounts)
-										.set({
-											usageCount: sql`max(0, ${discounts.usageCount} - 1)`,
-										})
-										.where(eq(discounts.id, discount.id)),
-								]
-							: []),
-					]);
-				} catch (compensationCause) {
-					console.error('[Jiko] POS payment compensation was not applied', {
-						orderId: order.id,
-						cause: compensationCause,
+				if (!workflowBaseState)
+					throw new ORPCError('BAD_REQUEST', {
+						message: 'The previous order workflow state is invalid',
+					});
+			} else if (existing && !row.assumedMasterState) {
+				// A missing assumed master with an existing matching order means the
+				// create request committed but its acknowledgement was lost.
+				workflowBaseState = initialReplicatedOrderWorkflowState(payload);
+			}
+
+			if (existing) {
+				if (
+					shouldSettleReplicatedPosOrder({
+						status: existing.status,
+						paymentStatus: existing.paymentStatus,
+						action: payload.action,
+					})
+				) {
+					const register = await requireOpenRegister(
+						branch,
+						user.id,
+						payload.sessionId,
+					);
+					await settleOpenOrder({
+						order: existing,
+						branch,
+						business,
+						cashierId: user.id,
+						registerSessionId: register?.id ?? null,
+						payments: payload.payments,
+					});
+				} else if (existing.status === 'held') {
+					await savePosOrder(context, {
+						...payload,
+						orderId: existing.id,
 					});
 				}
-				throw cause;
+			} else {
+				await savePosOrder(context, payload, {
+					id: document.id,
+					orderDate: document.orderDate,
+					orderRef: document.orderRef,
+					sequence: document.sequence,
+					createdAt: document.createdAt,
+				});
 			}
-			order = (await db.query.orders.findFirst({
-				where: and(eq(orders.id, orderId), eq(orders.restaurantId, branch.id)),
-			})) as typeof order;
+
+			if (!payload.workflowOperations.length) continue;
+			const workflowOrder = await db.query.orders.findFirst({
+				where: eq(orders.id, document.id),
+			});
+			if (!workflowOrder)
+				throw new ORPCError('NOT_FOUND', {
+					message: 'The replicated order could not be found',
+				});
+			const currentState = posOfflineWorkflowStateForOrder(workflowOrder);
+			const baseState = workflowBaseState ?? currentState;
+			const expectedPlan = posOfflineWorkflowPlan({
+				baseState,
+				currentState: baseState,
+				operations: payload.workflowOperations,
+			});
+			const requestedState = posOfflineWorkflowStateFromPreview(
+				document.preview,
+			);
+			if (
+				!expectedPlan ||
+				!requestedState ||
+				!sameReplicatedOrderWorkflowState(
+					expectedPlan.finalState,
+					requestedState,
+				)
+			)
+				throw new ORPCError('BAD_REQUEST', {
+					message: 'The queued order workflow is invalid',
+				});
+			const resumePlan = posOfflineWorkflowPlan({
+				baseState,
+				currentState,
+				operations: payload.workflowOperations,
+			});
+			if (!resumePlan) {
+				const master = await orderReplicaDocument(
+					workflowOrder,
+					terminalRegistration.terminal.code,
+				);
+				if (master) conflicts.push(master);
+				continue;
+			}
+			for (const operation of resumePlan.remainingOperations) {
+				if (operation.type === 'kitchen')
+					await applyPosKitchenStatus(context, {
+						branchId: branch.id,
+						orderId: document.id,
+						kitchenStatus: operation.kitchenStatus,
+					});
+				else
+					await applyPosServeOrder(context, {
+						branchId: branch.id,
+						orderId: document.id,
+						sessionId: payload.sessionId,
+					});
+			}
 		}
-		return orderBundle(order);
+		return conflicts;
+	});
+
+export const pushReplicatedCustomers = procedure
+	.input(
+		branchInput.extend({
+			rows: z.array(posReplicationCustomerRowSchema).min(1).max(100),
+		}),
+	)
+	.handler(async ({ context, input }) => {
+		const { business, user } = await requirePosOperator(
+			context.headers,
+			input.branchId,
+		);
+		const conflicts: PosCustomerReplicaDocument[] = [];
+		for (const row of input.rows) {
+			const document = posCustomerReplicaDocumentSchema.parse(
+				row.newDocumentState,
+			);
+			if (document.restaurantId !== business.id || !isValidUlid(document.id))
+				throw new ORPCError('FORBIDDEN', {
+					message: 'This customer does not belong to the active workspace',
+				});
+			const existing = await db.query.customers.findFirst({
+				where: and(
+					eq(customers.id, document.id),
+					eq(customers.restaurantId, business.id),
+				),
+			});
+			if (document._deleted) {
+				if (!existing) continue;
+				await deleteCustomerRecord({
+					customerId: existing.id,
+					restaurantId: business.id,
+					requireCreatedByUserId: user.id,
+				});
+				await writeAuditLogBestEffort({
+					restaurantId: business.id,
+					branchId: input.branchId,
+					actorUserId: user.id,
+					actorType: 'staff',
+					action: 'customer.deleted',
+					entityType: 'customer',
+					entityId: existing.id,
+					headers: context.headers,
+				});
+				continue;
+			}
+			if (
+				existing &&
+				row.assumedMasterState &&
+				!sameReplicatedCustomerState(existing, row.assumedMasterState)
+			) {
+				conflicts.push(
+					customerReplicaDocument(
+						existing,
+						Boolean(row.assumedMasterState.hasOrders),
+					),
+				);
+				continue;
+			}
+			const identity = customerIdentityValues(document);
+			await assertUniqueCustomerIdentity({
+				restaurantId: business.id,
+				phoneKey: identity.phoneKey,
+				email: identity.email,
+				excludeCustomerId: existing?.id,
+			});
+			try {
+				if (existing) {
+					await db
+						.update(customers)
+						.set({
+							name: document.name,
+							...identity,
+							notes: document.notes,
+							status: document.status,
+							bannedAt: document.status === 'banned' ? new Date() : null,
+							bannedByUserId: document.status === 'banned' ? user.id : null,
+						})
+						.where(eq(customers.id, existing.id));
+				} else {
+					if (document.status !== 'active')
+						throw new ORPCError('BAD_REQUEST', {
+							message: 'New customers must be active',
+						});
+					await db.insert(customers).values({
+						id: document.id,
+						restaurantId: business.id,
+						createdByUserId: user.id,
+						name: document.name,
+						...identity,
+						notes: document.notes,
+						createdAt: new Date(Math.min(document.createdAt, Date.now())),
+					});
+				}
+			} catch (cause) {
+				throwCustomerIdentityConstraint(cause);
+			}
+			await writeAuditLogBestEffort({
+				restaurantId: business.id,
+				branchId: input.branchId,
+				actorUserId: user.id,
+				actorType: 'staff',
+				action: existing ? 'customer.updated' : 'customer.created',
+				entityType: 'customer',
+				entityId: document.id,
+				headers: context.headers,
+			});
+		}
+		return conflicts;
 	});
 
 export const listActiveOrders = procedure
@@ -3130,26 +3848,23 @@ export const listActiveOrders = procedure
 		}),
 	)
 	.handler(async ({ context, input }) => {
-		const { branch, user } = await requirePosOperator(
+		const { branch, terminalRegistration } = await requirePosOperator(
 			context.headers,
 			input.branchId,
 		);
-		const conditions = [eq(orders.restaurantId, branch.id)];
+		const conditions = [
+			eq(orders.restaurantId, branch.id),
+			eq(orders.terminalId, terminalRegistration.terminal.id),
+		];
 		if (input.status === 'held') {
 			conditions.push(eq(orders.status, 'held'));
-			conditions.push(eq(orders.cashierId, user.id));
 		} else if (input.status === 'unpaid') {
 			conditions.push(eq(orders.status, 'open'));
 			conditions.push(
 				inArray(orders.paymentStatus, ['unpaid', 'awaiting_payment']),
 			);
 		} else {
-			conditions.push(
-				or(
-					and(eq(orders.status, 'held'), eq(orders.cashierId, user.id)),
-					inArray(orders.status, ['open', 'completed']),
-				) as ReturnType<typeof eq>,
-			);
+			conditions.push(inArray(orders.status, ['held', 'open', 'completed']));
 		}
 		return db
 			.select()
@@ -3867,6 +4582,100 @@ export const listKitchenOrders = procedure
 		};
 	});
 
+async function applyPosKitchenStatus(
+	context: ORPCContext,
+	input: {
+		branchId: string;
+		orderId: string;
+		kitchenStatus: 'to_cook' | 'cooking' | 'done';
+	},
+) {
+	const { branch, business, user } = await requirePosOperator(
+		context.headers,
+		input.branchId,
+	);
+	const order = await db.query.orders.findFirst({
+		where: and(
+			eq(orders.id, input.orderId),
+			eq(orders.restaurantId, branch.id),
+			isNotNull(orders.kitchenStatus),
+			or(isNull(orders.scheduledFor), lte(orders.scheduledFor, new Date())),
+			notInArray(orders.status, ['held', 'settling', 'served', 'cancelled']),
+		),
+	});
+	if (!order)
+		throw new ORPCError('NOT_FOUND', { message: 'Kitchen order not found' });
+	const currentKitchenStatus = order.kitchenStatus;
+	if (!currentKitchenStatus)
+		throw new ORPCError('NOT_FOUND', { message: 'Kitchen order not found' });
+	if (currentKitchenStatus === input.kitchenStatus)
+		return {
+			id: order.id,
+			kitchenStatus: currentKitchenStatus,
+			status: order.status,
+		};
+	let next: ReturnType<typeof nextCashierKitchenState>;
+	try {
+		next = nextCashierKitchenState({
+			orderStatus: order.status,
+			paymentStatus: order.paymentStatus,
+			kitchenStatus: currentKitchenStatus,
+			nextKitchenStatus: input.kitchenStatus,
+		});
+	} catch (cause) {
+		throw new ORPCError('CONFLICT', {
+			message:
+				cause instanceof Error
+					? cause.message
+					: 'Order cannot move to that kitchen stage',
+		});
+	}
+	const { status } = next;
+	const updated = await db
+		.update(orders)
+		.set({
+			kitchenStatus: input.kitchenStatus,
+			status,
+			completedAt: status === 'completed' ? new Date() : null,
+		})
+		.where(
+			and(
+				eq(orders.id, order.id),
+				eq(orders.status, order.status),
+				eq(orders.paymentStatus, order.paymentStatus),
+				eq(orders.kitchenStatus, currentKitchenStatus),
+			),
+		)
+		.returning({ id: orders.id });
+	if (!updated[0])
+		throw new ORPCError('CONFLICT', {
+			message: 'This order changed on another screen. Refresh and try again',
+		});
+	await writeAuditLogBestEffort({
+		restaurantId: business.id,
+		branchId: branch.id,
+		actorUserId: user.id,
+		actorType: 'staff',
+		action: 'order.kitchen_status_updated',
+		entityType: 'order',
+		entityId: order.id,
+		metadata: {
+			orderRef: orderReference(order.orderRef, order.id),
+			previousStatus: order.status,
+			status,
+			previousKitchenStatus: currentKitchenStatus,
+			kitchenStatus: input.kitchenStatus,
+			channel: 'pos',
+		},
+		headers: context.headers,
+	});
+	return {
+		id: order.id,
+		kitchenStatus: input.kitchenStatus,
+		status,
+	};
+}
+
 export const updateKitchenStatus = procedure
 	.input(
 		z.object({
@@ -3875,86 +4684,84 @@ export const updateKitchenStatus = procedure
 			kitchenStatus: z.enum(['to_cook', 'cooking', 'done']),
 		}),
 	)
-	.handler(async ({ context, input }) => {
-		const { branch, business, user } = await requirePosOperator(
-			context.headers,
-			input.branchId,
-		);
-		const order = await db.query.orders.findFirst({
-			where: and(
-				eq(orders.id, input.orderId),
-				eq(orders.restaurantId, branch.id),
-				isNotNull(orders.kitchenStatus),
-				or(isNull(orders.scheduledFor), lte(orders.scheduledFor, new Date())),
-				notInArray(orders.status, ['held', 'settling', 'served', 'cancelled']),
-			),
-		});
-		if (!order)
-			throw new ORPCError('NOT_FOUND', { message: 'Kitchen order not found' });
-		const currentKitchenStatus = order.kitchenStatus;
-		if (!currentKitchenStatus)
-			throw new ORPCError('NOT_FOUND', { message: 'Kitchen order not found' });
-		let next: ReturnType<typeof nextCashierKitchenState>;
-		try {
-			next = nextCashierKitchenState({
-				orderStatus: order.status,
-				paymentStatus: order.paymentStatus,
-				kitchenStatus: currentKitchenStatus,
-				nextKitchenStatus: input.kitchenStatus,
-			});
-		} catch (cause) {
-			throw new ORPCError('CONFLICT', {
-				message:
-					cause instanceof Error
-						? cause.message
-						: 'Order cannot move to that kitchen stage',
-			});
-		}
-		const { status } = next;
-		const updated = await db
-			.update(orders)
-			.set({
-				kitchenStatus: input.kitchenStatus,
-				status,
-				completedAt: status === 'completed' ? new Date() : null,
-			})
-			.where(
-				and(
-					eq(orders.id, order.id),
-					eq(orders.status, order.status),
-					eq(orders.paymentStatus, order.paymentStatus),
-					eq(orders.kitchenStatus, currentKitchenStatus),
-				),
-			)
-			.returning({ id: orders.id });
-		if (!updated[0])
-			throw new ORPCError('CONFLICT', {
-				message: 'This order changed on another screen. Refresh and try again',
-			});
-		await writeAuditLogBestEffort({
-			restaurantId: business.id,
-			branchId: branch.id,
-			actorUserId: user.id,
-			actorType: 'staff',
-			action: 'order.kitchen_status_updated',
-			entityType: 'order',
-			entityId: order.id,
-			metadata: {
-				orderRef: orderReference(order.orderRef, order.id),
-				previousStatus: order.status,
-				status,
-				previousKitchenStatus: currentKitchenStatus,
-				kitchenStatus: input.kitchenStatus,
-				channel: 'pos',
-			},
-			headers: context.headers,
-		});
+	.handler(({ context, input }) => applyPosKitchenStatus(context, input));
+
+async function applyPosServeOrder(
+	context: ORPCContext,
+	input: { branchId: string; sessionId?: string; orderId: string },
+) {
+	const { branch, business, user } = await requirePosOperator(
+		context.headers,
+		input.branchId,
+	);
+	await requireOpenRegister(branch, user.id, input.sessionId);
+	const order = await db.query.orders.findFirst({
+		where: and(
+			eq(orders.id, input.orderId),
+			eq(orders.restaurantId, branch.id),
+		),
+	});
+	if (!order) throw new ORPCError('NOT_FOUND', { message: 'Order not found' });
+	if (order.status === 'served')
 		return {
 			id: order.id,
-			kitchenStatus: input.kitchenStatus,
-			status,
+			status: order.status,
+			kitchenStatus: order.kitchenStatus,
 		};
+	let next: ReturnType<typeof nextOrderWorkflowState>;
+	try {
+		next = nextOrderWorkflowState({
+			action: 'mark_served',
+			orderStatus: order.status,
+			paymentStatus: order.paymentStatus,
+			kitchenStatus: order.kitchenStatus,
+		});
+	} catch (cause) {
+		throw new ORPCError('CONFLICT', {
+			message:
+				cause instanceof Error ? cause.message : 'Order cannot be served',
+		});
+	}
+	const updated = await db
+		.update(orders)
+		.set({
+			status: next.status,
+			kitchenStatus: next.kitchenStatus,
+			completedAt: order.completedAt ?? new Date(),
+		})
+		.where(
+			and(
+				eq(orders.id, order.id),
+				eq(orders.status, order.status),
+				eq(orders.paymentStatus, order.paymentStatus),
+				eq(orders.kitchenStatus, 'done'),
+			),
+		)
+		.returning({ id: orders.id });
+	if (!updated[0])
+		throw new ORPCError('CONFLICT', {
+			message: 'This order changed on another screen. Refresh and try again',
+		});
+	await writeAuditLogBestEffort({
+		restaurantId: business.id,
+		branchId: branch.id,
+		actorUserId: user.id,
+		actorType: 'staff',
+		action: 'order.served',
+		entityType: 'order',
+		entityId: order.id,
+		metadata: {
+			orderRef: orderReference(order.orderRef, order.id),
+			previousStatus: order.status,
+			status: next.status,
+			previousKitchenStatus: order.kitchenStatus,
+			kitchenStatus: next.kitchenStatus,
+			channel: 'pos',
+		},
+		headers: context.headers,
 	});
+	return { id: order.id, ...next };
+}
 
 export const serveOrder = procedure
 	.input(
@@ -3964,74 +4771,7 @@ export const serveOrder = procedure
 			orderId: z.string().min(1),
 		}),
 	)
-	.handler(async ({ context, input }) => {
-		const { branch, business, user } = await requirePosOperator(
-			context.headers,
-			input.branchId,
-		);
-		await requireOpenRegister(branch, user.id, input.sessionId);
-		const order = await db.query.orders.findFirst({
-			where: and(
-				eq(orders.id, input.orderId),
-				eq(orders.restaurantId, branch.id),
-			),
-		});
-		if (!order)
-			throw new ORPCError('NOT_FOUND', { message: 'Order not found' });
-		let next: ReturnType<typeof nextOrderWorkflowState>;
-		try {
-			next = nextOrderWorkflowState({
-				action: 'mark_served',
-				orderStatus: order.status,
-				paymentStatus: order.paymentStatus,
-				kitchenStatus: order.kitchenStatus,
-			});
-		} catch (cause) {
-			throw new ORPCError('CONFLICT', {
-				message:
-					cause instanceof Error ? cause.message : 'Order cannot be served',
-			});
-		}
-		const updated = await db
-			.update(orders)
-			.set({
-				status: next.status,
-				kitchenStatus: next.kitchenStatus,
-				completedAt: order.completedAt ?? new Date(),
-			})
-			.where(
-				and(
-					eq(orders.id, order.id),
-					eq(orders.status, order.status),
-					eq(orders.paymentStatus, order.paymentStatus),
-					eq(orders.kitchenStatus, 'done'),
-				),
-			)
-			.returning({ id: orders.id });
-		if (!updated[0])
-			throw new ORPCError('CONFLICT', {
-				message: 'This order changed on another screen. Refresh and try again',
-			});
-		await writeAuditLogBestEffort({
-			restaurantId: business.id,
-			branchId: branch.id,
-			actorUserId: user.id,
-			actorType: 'staff',
-			action: 'order.served',
-			entityType: 'order',
-			entityId: order.id,
-			metadata: {
-				orderRef: orderReference(order.orderRef, order.id),
-				previousStatus: order.status,
-				status: next.status,
-				previousKitchenStatus: order.kitchenStatus,
-				kitchenStatus: next.kitchenStatus,
-				channel: 'pos',
-			},
-			headers: context.headers,
-		});
-		return { id: order.id, ...next };
-	});
+	.handler(({ context, input }) => applyPosServeOrder(context, input));
 
 function displayEncryptionSecret() {
 	const secret = env.BETTER_AUTH_SECRET;
@@ -4702,8 +5442,15 @@ export const getAdminOrder = procedure
 			where: and(eq(orders.id, input.id), eq(orders.restaurantId, branch.id)),
 		});
 		if (!order) throw new Error('Order not found');
+		const detail = await orderBundle(order);
 		return {
-			detail: await orderBundle(order),
+			detail,
+			financials: orderFinancialSummary({
+				total: detail.total,
+				taxAmount: detail.taxAmount,
+				refundedAmount: detail.refundedAmount,
+				lines: detail.lines,
+			}),
 			branchName: branch.name,
 			business: {
 				name: workspace.business.name,
@@ -5733,6 +6480,9 @@ export const posRouter = {
 	registerSummary,
 	closeRegister,
 	saveOrder,
+	replicationSnapshot,
+	pushReplicatedOrders,
+	pushReplicatedCustomers,
 	listActiveOrders,
 	listPastOrders,
 	getOrder,

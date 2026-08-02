@@ -1,6 +1,6 @@
 {
   "name": "jiko",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "imports": {
@@ -13,7 +13,7 @@
     "build": "vite build",
     "build:staging": "CLOUDFLARE_ENV=staging APP_ENV=staging vite build",
     "build:prod": "CLOUDFLARE_ENV=production APP_ENV=production vite build",
-    "test": "node --experimental-strip-types --test src/lib/business-rules.test.js src/lib/country.test.js src/lib/customer-ordering-policy.test.js src/lib/db-errors.test.js src/lib/display-token.test.js src/lib/errors.test.js src/lib/image-file.test.js src/lib/image-variants.test.js src/lib/kitchen-time.test.js src/lib/payment-gateways.test.js src/lib/pos-device-registration.test.js src/lib/terminal-device-info.test.js src/lib/request-log.test.js src/lib/turnstile.test.js",
+    "test": "node --experimental-strip-types --test src/lib/business-rules.test.js src/lib/country.test.js src/lib/customer-ordering-policy.test.js src/lib/db-errors.test.js src/lib/display-token.test.js src/lib/errors.test.js src/lib/image-file.test.js src/lib/image-variants.test.js src/lib/kitchen-time.test.js src/lib/payment-gateways.test.js src/lib/pos-device-registration.test.js src/lib/pos-offline.test.js src/lib/terminal-device-info.test.js src/lib/request-log.test.js src/lib/turnstile.test.js",
     "preview": "vite preview",
     "format": "biome format --write",
     "lint": "biome lint",

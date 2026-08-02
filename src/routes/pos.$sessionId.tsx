@@ -1,11 +1,8 @@
-import { createFileRoute, redirect } from '@tanstack/react-router';
-import { getSessionUser } from '#/data/restaurants.functions';
-import { PosWorkspace } from './pos';
+import { createFileRoute } from '@tanstack/react-router';
+import { PosWorkspace, requirePosRouteAccess } from './pos';
 
 export const Route = createFileRoute('/pos/$sessionId')({
-	beforeLoad: async () => {
-		if (!(await getSessionUser())) throw redirect({ to: '/login' });
-	},
+	beforeLoad: requirePosRouteAccess,
 	component: PosSessionPage,
 });
 

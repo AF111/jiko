@@ -92,6 +92,7 @@ function OrderDetailPage() {
 			/>
 		);
 	const { detail: order } = query.data;
+	const financials = query.data.financials;
 	const locked = isOrderLocked(order.status, order.paymentStatus);
 	const immutable = locked;
 	const reference = orderReference(order.orderRef, order.id);
@@ -306,12 +307,58 @@ function OrderDetailPage() {
 										<p className="mt-auto pt-2 text-xs text-neutral-400">
 											${(line.unitPrice / 100).toFixed(2)} × {line.quantity}
 										</p>
+										<p className="mt-1 text-[11px] font-semibold text-neutral-500">
+											{m.unit_cost()}: ${(line.unitCost / 100).toFixed(2)} ·{' '}
+											{m.line_cost()}: $
+											{((line.unitCost * line.quantity) / 100).toFixed(2)}
+										</p>
 									</div>
 									<span className="font-mono text-base font-black">
 										${(line.lineTotal / 100).toFixed(2)}
 									</span>
 								</div>
 							))}
+						</div>
+						<div className="border-t border-neutral-200 bg-white p-4">
+							<div className="flex flex-wrap items-end justify-between gap-2">
+								<div>
+									<h2 className="text-sm font-black">{m.order_financials()}</h2>
+									<p className="mt-0.5 text-xs text-neutral-500">
+										{m.order_financials_hint()}
+									</p>
+								</div>
+							</div>
+							<dl className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
+								<FinancialMetric
+									label={m.net_revenue()}
+									value={`$${(financials.netRevenue / 100).toFixed(2)}`}
+								/>
+								<FinancialMetric
+									label={m.total_cost()}
+									value={`$${(financials.costOfGoodsSold / 100).toFixed(2)}`}
+									detail={
+										financials.returnedCostOfGoodsSold > 0
+											? `${m.returned()}: $${(
+													financials.returnedCostOfGoodsSold / 100
+												).toFixed(2)}`
+											: undefined
+									}
+								/>
+								<FinancialMetric
+									label={m.gross_profit()}
+									value={`$${(financials.grossProfit / 100).toFixed(2)}`}
+									tone={financials.grossProfit < 0 ? 'negative' : 'positive'}
+								/>
+								<FinancialMetric
+									label={m.profit_margin()}
+									value={
+										financials.grossMarginPercentage === null
+											? '—'
+											: `${financials.grossMarginPercentage.toFixed(2)}%`
+									}
+									tone={financials.grossProfit < 0 ? 'negative' : 'positive'}
+								/>
+							</dl>
 						</div>
 					</Card>
 					<div className="grid gap-5 md:grid-cols-2">
@@ -734,6 +781,40 @@ function OrderDetailPage() {
 				/>
 			)}
 		</>
+	);
+}
+
+function FinancialMetric({
+	label,
+	value,
+	detail,
+	tone = 'neutral',
+}: {
+	label: string;
+	value: string;
+	detail?: string;
+	tone?: 'neutral' | 'positive' | 'negative';
+}) {
+	return (
+		<div className="rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-2.5">
+			<dt className="text-[10px] font-black uppercase tracking-wider text-neutral-500">
+				{label}
+			</dt>
+			<dd
+				className={`mt-1 font-mono text-base font-black ${
+					tone === 'positive'
+						? 'text-emerald-700'
+						: tone === 'negative'
+							? 'text-red-700'
+							: 'text-neutral-900'
+				}`}
+			>
+				{value}
+			</dd>
+			{detail && (
+				<p className="mt-0.5 text-[10px] text-neutral-500">{detail}</p>
+			)}
+		</div>
 	);
 }
 

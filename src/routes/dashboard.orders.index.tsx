@@ -261,7 +261,7 @@ function OrdersPage() {
 }
 
 function OrderReference({ value }: { value: string }) {
-	const datedReference = /^(\d{6})-(\d+)$/.exec(value);
+	const datedReference = value.split(/^(\d+)-/);
 	if (!datedReference) return value;
 	return (
 		<>

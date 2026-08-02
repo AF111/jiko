@@ -12,6 +12,7 @@ import {
 	useNavigate,
 	useRouter,
 } from '@tanstack/react-router';
+import { createClientOnlyFn, createIsomorphicFn } from '@tanstack/react-start';
 import {
 	AlertTriangle,
 	Armchair,
@@ -39,6 +40,7 @@ import {
 	RefreshCw,
 	RotateCcw,
 	Search,
+	Settings,
 	ShieldCheck,
 	ShoppingBag,
 	Trash2,
@@ -47,6 +49,8 @@ import {
 	Utensils,
 	Volume2,
 	VolumeX,
+	Wifi,
+	WifiOff,
 	X,
 } from 'lucide-react';
 import type { TurnstileInstance } from '@marsidev/react-turnstile';
@@ -67,6 +71,8 @@ import { HumanVerification } from '#/components/system/human-verification';
 import {
 	configuredItemPricing,
 	itemRefundAllocation,
+	nextCashierKitchenState,
+	nextOrderWorkflowState,
 	orderQueueReference,
 	orderReference,
 	posOrderTotals,
@@ -75,6 +81,16 @@ import {
 import { type LocalizedText, localizedText } from '#/lib/localized-text';
 import { openingStateAt } from '#/lib/opening-hours';
 import { initializePosAudio, playPosFeedback } from '#/lib/pos-feedback';
+import {
+	decodePosOfflineValue,
+	POS_REGISTRATION_CACHE_KEY,
+	type PosOrderReplicaDocument,
+} from '#/lib/pos-offline';
+import type {
+	CachedPosRegistration,
+	PosOfflineRepository,
+	PosOfflineSyncState,
+} from '#/lib/pos-offline-db.client';
 import {
 	canSubmitActivation,
 	canSubmitCashierLogin,
@@ -86,18 +102,59 @@ import { browserTerminalClientMetadata } from '#/lib/terminal-device-info';
 import { orpc, type client as orpcClient } from '#/orpc/client';
 import { m } from '#/paraglide/messages';
 import { getLocale } from '#/paraglide/runtime';
+import { releaseLabel } from '#/lib/release';
+
+const hasCachedPosRouteAccess = createIsomorphicFn()
+	.server(() => false)
+	.client(() => {
+		try {
+			const value = localStorage.getItem(POS_REGISTRATION_CACHE_KEY);
+			if (!value) return false;
+			const registration = JSON.parse(value) as {
+				registered?: boolean;
+				terminal?: { id?: string };
+				business?: { id?: string };
+			};
+			return Boolean(
+				registration.registered &&
+					registration.terminal?.id &&
+					registration.business?.id,
+			);
+		} catch {
+			return false;
+		}
+	});
+
+export async function requirePosRouteAccess() {
+	let user: Awaited<ReturnType<typeof getSessionUser>>;
+	try {
+		user = await getSessionUser();
+	} catch (cause) {
+		if (hasCachedPosRouteAccess()) return;
+		throw cause;
+	}
+	if (!user) throw redirect({ to: '/login' });
+}
 
 export const Route = createFileRoute('/pos')({
-	beforeLoad: async () => {
-		if (!(await getSessionUser())) throw redirect({ to: '/login' });
+	beforeLoad: requirePosRouteAccess,
+	loader: async () => {
+		try {
+			return await getTurnstileConfig();
+		} catch (cause) {
+			if (hasCachedPosRouteAccess()) return { siteKey: '' };
+			throw cause;
+		}
 	},
-	loader: () => getTurnstileConfig(),
 	component: PosLayout,
 });
 
 type PosData = Awaited<ReturnType<typeof orpcClient.pos.bootstrap>>;
 type PosItem = PosData['items'][number];
 type PosOrder = Awaited<ReturnType<typeof orpcClient.pos.getOrder>>;
+type PosActiveOrder = Awaited<
+	ReturnType<typeof orpcClient.pos.listActiveOrders>
+>[number];
 type PosCustomer = Awaited<
 	ReturnType<typeof orpcClient.pos.searchCustomers>
 >[number];
@@ -117,6 +174,24 @@ type CartLine = {
 	priceOverride: number | null;
 	notes: string;
 };
+
+function isPosOrder(order: PosOrder | PosActiveOrder): order is PosOrder {
+	return 'lines' in order && Array.isArray(order.lines);
+}
+
+const initialSyncState: PosOfflineSyncState = {
+	online: true,
+	backendConnected: null,
+	syncing: false,
+	lastSyncAt: null,
+	error: '',
+	pendingOrders: 0,
+	pendingCustomers: 0,
+};
+
+const loadPosOfflineDb = createClientOnlyFn(
+	() => import('#/lib/pos-offline-db.client'),
+);
 
 const contentText = (value: LocalizedText) =>
 	localizedText(value, getLocale() === 'so' ? 'so' : 'en');
@@ -140,6 +215,150 @@ function PosLayout() {
 	return <Outlet />;
 }
 
+function localOrderPreview({
+	identity,
+	data,
+	action,
+	orderType,
+	alias,
+	customer,
+	floorId,
+	tableId,
+	notes,
+	kitchenNotes,
+	discountCode,
+	payments,
+	cart,
+	totals,
+	lineUnitPrice,
+}: {
+	identity: {
+		id: string;
+		orderRef: string;
+		orderDate: string;
+		sequence: number;
+		createdAt: number;
+	};
+	data: PosData;
+	action: 'hold' | 'send' | 'pay';
+	orderType: OrderType;
+	alias: string;
+	customer: PosCustomer | null;
+	floorId: string | null;
+	tableId: string | null;
+	notes: string;
+	kitchenNotes: string;
+	discountCode: string;
+	payments: PaymentAllocation[];
+	cart: CartLine[];
+	totals: { subtotal: number; discountAmount: number; total: number };
+	lineUnitPrice: (line: CartLine) => number;
+}): PosOrder {
+	const createdAt = new Date(identity.createdAt);
+	return {
+		id: identity.id,
+		restaurantId: data.branch.id,
+		cashierId: data.operator.id,
+		registerSessionId: data.register?.id ?? null,
+		terminalId: data.terminal.id,
+		customerId: customer?.id ?? null,
+		floorId,
+		tableId,
+		orderDate: identity.orderDate,
+		orderNumber: identity.sequence,
+		orderRef: identity.orderRef,
+		alias: alias || null,
+		source: 'pos',
+		customerPhone: customer?.phone ?? '',
+		deliveryAddress: '',
+		type: orderType,
+		workflow: 'pay_later',
+		status:
+			action === 'hold' ? 'held' : action === 'pay' ? 'completed' : 'open',
+		kitchenStatus: action === 'hold' ? null : 'to_cook',
+		paymentStatus: action === 'pay' ? 'paid' : 'unpaid',
+		paymentMethod: payments[0]?.method ?? null,
+		requestedPaymentProvider: null,
+		notes,
+		kitchenNotes,
+		subtotal: totals.subtotal,
+		discountId: null,
+		discountCode: discountCode || null,
+		discountAmount: totals.discountAmount,
+		taxAmount: 0,
+		total: totals.total,
+		refundedAmount: 0,
+		inventoryCommitted: action !== 'hold',
+		scheduledFor: null,
+		sentAt: action === 'hold' ? null : createdAt,
+		paidAt: action === 'pay' ? createdAt : null,
+		completedAt: action === 'pay' ? createdAt : null,
+		createdAt,
+		updatedAt: createdAt,
+		customer,
+		floor: data.floors.find(({ id }) => id === floorId) ?? null,
+		table: data.tables.find(({ id }) => id === tableId) ?? null,
+		cashier: { id: data.operator.id, name: data.operator.name },
+		lines: cart.map((line) => {
+			const unitPrice = lineUnitPrice(line);
+			return {
+				id: line.key,
+				orderId: identity.id,
+				itemId: line.item.id,
+				itemName: line.item.name,
+				quantity: line.quantity,
+				basePrice: line.item.salePrice,
+				unitCost: line.item.costPrice,
+				unitPrice,
+				priceOverride:
+					line.priceOverride === null
+						? null
+						: Math.round(line.priceOverride * 100),
+				inventoryTracked: action !== 'hold' && line.item.branchTracksInventory,
+				notes: line.notes,
+				lineTotal: unitPrice * line.quantity,
+				itemSlug: line.item.slug,
+				refundedQuantity: 0,
+				refundedAmount: 0,
+				modifiers: line.variantIds.flatMap((variantId) => {
+					const variant = data.variants.find(({ id }) => id === variantId);
+					if (!variant) return [];
+					const group = data.variantGroups.find(
+						({ id }) => id === variant.groupId,
+					);
+					if (!group) return [];
+					return [
+						{
+							id: `${line.key}:${variant.id}`,
+							orderLineId: line.key,
+							variantId: variant.id,
+							groupName: group.name,
+							variantName: variant.name,
+							price: variant.salePrice ?? 0,
+						},
+					];
+				}),
+			};
+		}),
+		payments: payments.map((payment, index) => ({
+			id: `${identity.id}:payment:${index}`,
+			orderId: identity.id,
+			restaurantId: data.branch.id,
+			cashierId: data.operator.id,
+			registerSessionId: data.register?.id ?? null,
+			paymentConfigurationId: null,
+			paymentAccountId: payment.paymentAccountId,
+			paymentAccountSnapshot: null,
+			method: payment.method,
+			kind: 'payment',
+			amount: Math.round(payment.amount * 100),
+			createdAt,
+		})),
+		pendingPayment: null,
+		refunds: [],
+	};
+}
+
 function TerminalCheckingScreen() {
 	return (
 		<main className="grid min-h-screen place-items-center bg-canvas px-5 text-foreground">
@@ -150,6 +369,177 @@ function TerminalCheckingScreen() {
 				</p>
 			</output>
 		</main>
+	);
+}
+
+function compactRelativeTime(timestamp: number, now: number) {
+	const seconds = Math.max(0, Math.floor((now - timestamp) / 1_000));
+	if (seconds < 1) return 'now';
+	if (seconds < 60) return `${seconds}s ago`;
+	const minutes = Math.floor(seconds / 60);
+	if (minutes < 60) return `${minutes}m ago`;
+	const hours = Math.floor(minutes / 60);
+	if (hours < 24) return `${hours}h ago`;
+	const days = Math.floor(hours / 24);
+	if (days < 30) return `${days}day${days === 1 ? '' : 's'} ago`;
+	const months = Math.floor(days / 30);
+	if (months < 12) return `${months}mo ago`;
+	return `${Math.floor(months / 12)}y ago`;
+}
+
+function PosSyncMenu({
+	repository,
+	state,
+	onFeedback,
+}: {
+	repository: PosOfflineRepository | null;
+	state: PosOfflineSyncState;
+	onFeedback: (message: string) => void;
+}) {
+	const [open, setOpen] = useState(false);
+	const [relativeNow, setRelativeNow] = useState(() => Date.now());
+	const menuRef = useRef<HTMLDivElement>(null);
+	useEffect(() => {
+		if (!open || !state.lastSyncAt) return;
+		const interval = window.setInterval(
+			() => setRelativeNow(Date.now()),
+			1_000,
+		);
+		return () => window.clearInterval(interval);
+	}, [open, state.lastSyncAt]);
+	useEffect(() => {
+		if (!open) return;
+		const closeWhenOutside = (event: PointerEvent) => {
+			if (
+				event.target instanceof Node &&
+				!menuRef.current?.contains(event.target)
+			)
+				setOpen(false);
+		};
+		const closeOnEscape = (event: KeyboardEvent) => {
+			if (event.key === 'Escape') setOpen(false);
+		};
+		document.addEventListener('pointerdown', closeWhenOutside, true);
+		document.addEventListener('keydown', closeOnEscape);
+		return () => {
+			document.removeEventListener('pointerdown', closeWhenOutside, true);
+			document.removeEventListener('keydown', closeOnEscape);
+		};
+	}, [open]);
+	const pending = state.pendingOrders + state.pendingCustomers;
+	const lastSyncDate = state.lastSyncAt ? new Date(state.lastSyncAt) : null;
+	const fullLastSync = lastSyncDate
+		? new Intl.DateTimeFormat(undefined, {
+				dateStyle: 'full',
+				timeStyle: 'long',
+			}).format(lastSyncDate)
+		: '';
+	const status = !state.online
+		? 'Offline — changes stay on this device'
+		: state.backendConnected === true
+			? `Connected to backend - ${releaseLabel()}`
+			: state.backendConnected === false
+				? 'Backend unavailable — changes stay queued'
+				: 'Checking backend connection…';
+	return (
+		<div ref={menuRef} className="relative">
+			<button
+				type="button"
+				onClick={() => {
+					setRelativeNow(Date.now());
+					setOpen((value) => !value);
+				}}
+				aria-label="POS sync settings"
+				aria-expanded={open}
+				className="relative grid size-11 place-items-center rounded-2xl bg-neutral-100 text-neutral-600"
+			>
+				<Settings size={18} />
+				<span
+					className={`absolute right-1 top-1 size-2.5 rounded-full ring-2 ring-neutral-100 ${state.backendConnected ? 'bg-emerald-500' : state.online ? 'bg-amber-500' : 'bg-neutral-400'}`}
+				/>
+			</button>
+			{open && (
+				<div className="absolute right-0 top-[52px] z-50 w-80 rounded-2xl border border-neutral-200 bg-white p-4 shadow-2xl shadow-black/15">
+					<div className="flex items-start gap-3">
+						<span
+							className={`mt-0.5 grid size-9 shrink-0 place-items-center rounded-xl ${state.backendConnected ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}
+						>
+							{state.backendConnected ? (
+								<Wifi size={17} />
+							) : (
+								<WifiOff size={17} />
+							)}
+						</span>
+						<div>
+							<p className="text-sm font-black">POS data sync</p>
+							<p className="mt-0.5 text-xs leading-5 text-neutral-500">
+								{status}
+							</p>
+						</div>
+					</div>
+					<div className="mt-4 grid grid-cols-2 gap-2 rounded-xl bg-neutral-50 p-3 text-xs">
+						<div>
+							<p className="text-neutral-400">Waiting to sync</p>
+							<p className="mt-1 font-black">{pending}</p>
+						</div>
+						<div className="min-w-0">
+							<p className="text-neutral-400">Last sync</p>
+							{lastSyncDate && state.lastSyncAt ? (
+								<span className="group relative mt-1 inline-flex max-w-full">
+									<button
+										type="button"
+										aria-describedby="pos-last-sync-detail"
+										className="cursor-help truncate border-b border-dotted border-neutral-400 font-black outline-none focus:border-neutral-900"
+									>
+										<time dateTime={lastSyncDate.toISOString()}>
+											{compactRelativeTime(state.lastSyncAt, relativeNow)}
+										</time>
+									</button>
+									<span
+										id="pos-last-sync-detail"
+										role="tooltip"
+										className="pointer-events-none invisible absolute bottom-full right-0 z-20 mb-2 w-max max-w-64 rounded-lg bg-neutral-950 px-3 py-2 text-left text-[11px] font-semibold leading-4 text-white opacity-0 shadow-xl transition group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100"
+									>
+										{fullLastSync}
+									</span>
+								</span>
+							) : (
+								<p className="mt-1 font-black">Not synced yet</p>
+							)}
+						</div>
+					</div>
+					{state.error && (
+						<p className="mt-3 rounded-xl bg-red-50 p-2.5 text-xs font-semibold text-red-700">
+							{state.error}
+						</p>
+					)}
+					<button
+						type="button"
+						disabled={!repository || !state.online || state.syncing}
+						onClick={async () => {
+							if (!repository) return;
+							try {
+								await repository.sync();
+								onFeedback('POS orders and customers are up to date.');
+							} catch (cause) {
+								onFeedback(
+									cause instanceof Error
+										? cause.message
+										: 'Unable to sync POS data',
+								);
+							}
+						}}
+						className="mt-3 inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-neutral-900 text-sm font-black text-white disabled:cursor-not-allowed disabled:opacity-40"
+					>
+						<RefreshCw
+							size={16}
+							className={state.syncing ? 'animate-spin' : ''}
+						/>
+						{state.syncing ? 'Syncing…' : 'Sync now'}
+					</button>
+				</div>
+			)}
+		</div>
 	);
 }
 
@@ -345,14 +735,27 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 	const activateTerminal = useMutation(
 		orpc.pos.activateDeviceRegistration.mutationOptions(),
 	);
+	const [cachedRegistrationState, setCachedRegistrationState] =
+		useState<CachedPosRegistration | null>(null);
+	useEffect(() => {
+		void loadPosOfflineDb().then(({ cachedPosRegistration }) =>
+			setCachedRegistrationState(cachedPosRegistration()),
+		);
+	}, []);
+	const liveRegistration = registrationQuery.data?.registered
+		? registrationQuery.data
+		: null;
+	const effectiveRegistration = registrationQuery.data
+		? liveRegistration
+		: cachedRegistrationState;
 	const registrationStatus: TerminalRegistrationStatus =
-		registrationQuery.isPending
+		registrationQuery.isPending && !effectiveRegistration
 			? 'checking'
-			: registrationQuery.isError
+			: registrationQuery.isError && !effectiveRegistration
 				? 'error'
 				: activateTerminal.isPending
 					? 'activating'
-					: registrationQuery.data.registered
+					: effectiveRegistration
 						? 'registered'
 						: 'unregistered';
 	const query = useQuery({
@@ -362,15 +765,24 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 			},
 		}),
 		enabled: registrationStatus === 'registered',
+		retry: false,
 	});
-	const branchId = query.data?.branch.id;
+	const [offlineData, setOfflineData] = useState<PosData | null>(null);
+	const [offlineCacheChecked, setOfflineCacheChecked] = useState(false);
+	const [offlineRepository, setOfflineRepository] =
+		useState<PosOfflineRepository | null>(null);
+	const [syncState, setSyncState] =
+		useState<PosOfflineSyncState>(initialSyncState);
+	const [localOrders, setLocalOrders] = useState<PosOrder[]>([]);
+	const [localSaving, setLocalSaving] = useState(false);
+	const branchId = query.data?.branch.id ?? offlineData?.branch.id;
 	const activeOrders = useQuery({
 		...orpc.pos.listActiveOrders.queryOptions({
 			input: { branchId, status: 'all' },
 		}),
-		enabled: query.data?.operatorAuthenticated ?? false,
+		enabled: (query.data?.operatorAuthenticated ?? false) && syncState.online,
+		retry: false,
 	});
-	const saveOrder = useMutation(orpc.pos.saveOrder.mutationOptions());
 	const settleOrder = useMutation(orpc.pos.settleOrder.mutationOptions());
 	const cancelOrder = useMutation(orpc.pos.cancelOrder.mutationOptions());
 	const openRegister = useMutation(orpc.pos.openRegister.mutationOptions());
@@ -402,7 +814,10 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 		}),
 		enabled:
 			debouncedDiscount.length > 0 &&
-			(query.data?.operatorAuthenticated ?? false),
+			(query.data?.operatorAuthenticated ??
+				offlineData?.operatorAuthenticated ??
+				false) &&
+			syncState.online,
 		retry: false,
 	});
 	const [notes, setNotes] = useState('');
@@ -430,6 +845,90 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 		initializePosAudio();
 		setSoundEnabled(localStorage.getItem('jiko-pos-sound') !== 'off');
 	}, []);
+	useEffect(() => {
+		if (!liveRegistration) return;
+		const cached: CachedPosRegistration = {
+			registered: true,
+			registrationId: liveRegistration.registrationId,
+			terminal: {
+				id: liveRegistration.terminal.id,
+				code: liveRegistration.terminal.code,
+				name: liveRegistration.terminal.name,
+				branchId: liveRegistration.terminal.branchId,
+				restaurantId: liveRegistration.terminal.restaurantId,
+			},
+			branch: liveRegistration.branch,
+			business: liveRegistration.business,
+		};
+		setCachedRegistrationState(cached);
+		void loadPosOfflineDb().then(({ cachePosRegistration }) =>
+			cachePosRegistration(cached),
+		);
+	}, [liveRegistration]);
+	useEffect(() => {
+		if (!registrationQuery.data || registrationQuery.data.registered) return;
+		setCachedRegistrationState(null);
+		void loadPosOfflineDb().then(({ clearCachedPosRegistration }) =>
+			clearCachedPosRegistration(),
+		);
+	}, [registrationQuery.data]);
+	useEffect(() => {
+		if (!effectiveRegistration) return;
+		let disposed = false;
+		let unsubscribeState: (() => void) | undefined;
+		let unsubscribeOrders: (() => void) | undefined;
+		setOfflineCacheChecked(false);
+		void loadPosOfflineDb()
+			.then(async ({ decodeLocalOrderPreview, getPosOfflineRepository }) => {
+				const repository = await getPosOfflineRepository({
+					terminal: effectiveRegistration.terminal,
+					businessId: effectiveRegistration.business.id,
+					branchId: effectiveRegistration.branch.id,
+					sequence: query.data?.terminal.sequence ?? null,
+				});
+				if (disposed) return;
+				setOfflineRepository(repository);
+				const cached = await repository.getBootstrap<PosData>();
+				if (cached && !disposed) {
+					repository.setSequence(cached.terminal.sequence);
+					setOfflineData(cached);
+				}
+				if (!disposed) setOfflineCacheChecked(true);
+				unsubscribeState = repository.subscribe(setSyncState);
+				unsubscribeOrders = repository.subscribeOrders((documents) => {
+					setLocalOrders(
+						documents.map((document) =>
+							decodeLocalOrderPreview<PosOrder>(document),
+						),
+					);
+				});
+			})
+			.catch(() => {
+				if (!disposed) setOfflineCacheChecked(true);
+			});
+		return () => {
+			disposed = true;
+			unsubscribeState?.();
+			unsubscribeOrders?.();
+		};
+	}, [effectiveRegistration, query.data?.terminal.sequence]);
+	useEffect(() => {
+		if (!query.data || !offlineRepository) return;
+		offlineRepository.setSequence(query.data.terminal.sequence);
+		setOfflineData(query.data);
+		void offlineRepository.saveBootstrap(query.data);
+	}, [offlineRepository, query.data]);
+	useEffect(() => {
+		const registerId = query.data?.register?.id;
+		if (!registerId || !('serviceWorker' in navigator)) return;
+		void navigator.serviceWorker.ready.then((registration) => {
+			registration.active?.postMessage({
+				type: 'CACHE_POS',
+				url: new URL(`/pos/${registerId}`, window.location.origin).href,
+				assets: [],
+			});
+		});
+	}, [query.data?.register?.id]);
 
 	const refresh = async () => {
 		await Promise.all([
@@ -449,7 +948,7 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 				onRetry={() => void registrationQuery.refetch()}
 			/>
 		);
-	const registration = registrationQuery.data;
+	const registration = effectiveRegistration ?? registrationQuery.data;
 	if (!registration)
 		return (
 			<TerminalRegistrationErrorScreen
@@ -484,13 +983,13 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 			/>
 		);
 
-	if (query.isPending)
+	if ((query.isPending || !offlineCacheChecked) && !offlineData)
 		return (
 			<div className="grid min-h-screen place-items-center bg-canvas text-foreground">
 				<p className="font-bold text-neutral-500">{m.opening_pos()}</p>
 			</div>
 		);
-	if (query.isError)
+	if (query.isError && offlineCacheChecked && !offlineData)
 		return (
 			<div className="grid min-h-screen place-items-center bg-canvas p-6 text-foreground">
 				<div className="max-w-md rounded-3xl bg-white p-8 text-center shadow-xl">
@@ -516,7 +1015,32 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 			</div>
 		);
 
-	const data = query.data;
+	const data = query.data ?? offlineData;
+	if (!data) return <TerminalCheckingScreen />;
+	const activeOrderMap = new Map<string, PosOrder | PosActiveOrder>(
+		(data.activeOrders ?? []).map((order) => [order.id, order]),
+	);
+	for (const order of activeOrders.data ?? []) {
+		const cached = activeOrderMap.get(order.id);
+		activeOrderMap.set(order.id, cached ? { ...cached, ...order } : order);
+	}
+	for (const order of localOrders) {
+		if (['held', 'open', 'completed'].includes(order.status))
+			activeOrderMap.set(order.id, order);
+		else activeOrderMap.delete(order.id);
+	}
+	const visibleActiveOrders = [...activeOrderMap.values()].sort(
+		(left, right) => right.updatedAt.getTime() - left.updatedAt.getTime(),
+	);
+	const displayedDiscountValidation =
+		!syncState.online && discountDraft.trim()
+			? {
+					valid: false,
+					message:
+						'Discount codes need a connection to the backend. Reconnect to validate this code.',
+					discount: null,
+				}
+			: (discountValidation.data ?? null);
 	const switchableStaff = data.posStaff.filter(
 		(member) => member.id !== data.operator.id,
 	);
@@ -574,10 +1098,17 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 	) => {
 		setFeedback('');
 		try {
-			const result = await saveOrder.mutateAsync({
+			if (!offlineRepository)
+				throw new Error('Offline storage is still starting. Try again.');
+			if (discountCode && !syncState.online)
+				throw new Error(
+					'Discount codes need a connection to the backend. Remove the code or reconnect.',
+				);
+			setLocalSaving(true);
+			let result: PosOrder | undefined;
+			const payload = {
 				branchId: data.branch.id,
 				sessionId,
-				orderId: heldOrderId,
 				action,
 				type: orderType,
 				alias,
@@ -588,6 +1119,7 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 				kitchenNotes,
 				discountCode,
 				payments,
+				workflowOperations: [],
 				lines: cart.map((line) => ({
 					itemId: line.item.id,
 					quantity: line.quantity,
@@ -595,8 +1127,32 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 					priceOverride: line.priceOverride,
 					notes: line.notes,
 				})),
+			};
+			await offlineRepository.saveOrder({
+				existingId: heldOrderId,
+				payload,
+				preview: (identity) => {
+					result = localOrderPreview({
+						identity,
+						data,
+						action,
+						orderType,
+						alias,
+						customer,
+						floorId,
+						tableId,
+						notes,
+						kitchenNotes,
+						discountCode,
+						payments,
+						cart,
+						totals,
+						lineUnitPrice,
+					});
+					return result;
+				},
 			});
-			await refresh();
+			if (!result) throw new Error('Unable to save the order on this device');
 			resetCart();
 			setPayment(null);
 			playPosFeedback(
@@ -622,16 +1178,34 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 				cause instanceof Error ? cause : new Error('Unable to save order');
 			setFeedback(error.message);
 			if (action === 'pay') throw error;
+		} finally {
+			setLocalSaving(false);
 		}
 	};
 	const restore = async (orderId: string) => {
 		setFeedback('');
 		let order: PosOrder;
 		try {
-			order = await orpc.pos.getOrder.call({
-				branchId: data.branch.id,
-				orderId,
-			});
+			let local = offlineRepository?.order(orderId);
+			const replica = data.activeOrderReplicas?.find(
+				(candidate) => candidate.id === orderId,
+			);
+			if (!local && replica && offlineRepository) {
+				await offlineRepository.importOrder(replica);
+				local = offlineRepository.order(orderId);
+			}
+			const localOrReplica = local ?? replica;
+			const visibleOrder = visibleActiveOrders.find(
+				(candidate) => candidate.id === orderId,
+			);
+			order = localOrReplica
+				? decodePosOfflineValue<PosOrder>(localOrReplica.preview)
+				: visibleOrder && isPosOrder(visibleOrder)
+					? visibleOrder
+					: await orpc.pos.getOrder.call({
+							branchId: data.branch.id,
+							orderId,
+						});
 		} catch (cause) {
 			playPosFeedback('error', soundEnabled);
 			setFeedback(
@@ -922,6 +1496,11 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 						<MapPin size={15} className="shrink-0 text-brand" />
 						<span className="truncate">{data.branch.name}</span>
 					</span>
+					<PosSyncMenu
+						repository={offlineRepository}
+						state={syncState}
+						onFeedback={setFeedback}
+					/>
 					<button
 						type="button"
 						onClick={() => {
@@ -955,9 +1534,9 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 						className="relative grid size-11 place-items-center rounded-2xl bg-neutral-900 text-white shadow-sm"
 					>
 						<Clock3 size={18} />
-						{activeOrders.data?.length ? (
+						{visibleActiveOrders.length ? (
 							<span className="absolute -right-1 -top-1 grid size-5 place-items-center rounded-full bg-brand text-[10px] font-black">
-								{activeOrders.data.length}
+								{visibleActiveOrders.length}
 							</span>
 						) : null}
 					</button>
@@ -1083,14 +1662,22 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 					discountDraft={discountDraft}
 					setDiscountDraft={setDiscountDraft}
 					discountChecking={
-						discountDraft.trim() !== debouncedDiscount ||
-						discountValidation.isFetching
+						syncState.online &&
+						(discountDraft.trim() !== debouncedDiscount ||
+							discountValidation.isFetching)
 					}
-					discountValidation={discountValidation.data ?? null}
+					discountValidation={displayedDiscountValidation}
 					onApplyDiscount={() => {
 						if (!discountDraft.trim()) {
 							setDiscountCode('');
 							setFeedback(m.discount_removed());
+							return;
+						}
+						if (!syncState.online) {
+							setFeedback(
+								'Discount codes need a connection to the backend. Reconnect or remove the code.',
+							);
+							playPosFeedback('error', soundEnabled);
 							return;
 						}
 						if (!discountValidation.data?.valid) return;
@@ -1110,7 +1697,7 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 					lineResolvedCost={(line) => linePricing(line).costPrice}
 					hasInvalidPrice={hasInvalidPrice}
 					feedback={feedback}
-					pending={saveOrder.isPending}
+					pending={localSaving}
 					onHold={() => void submit('hold')}
 					onSend={() => void submit('send')}
 					onPay={() =>
@@ -1152,7 +1739,7 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 			)}
 			{showCustomer && (
 				<CustomerDialog
-					branchId={data.branch.id}
+					repository={offlineRepository}
 					operatorId={data.operator.id}
 					selectedCustomerId={customer?.id ?? null}
 					onClose={() => setShowCustomer(false)}
@@ -1191,7 +1778,10 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 			)}
 			{showOrders && (
 				<OrdersDrawer
-					orders={activeOrders.data ?? []}
+					orders={visibleActiveOrders}
+					activeOrderReplicas={data.activeOrderReplicas ?? []}
+					repository={offlineRepository}
+					online={syncState.online && syncState.backendConnected !== false}
 					branchId={data.branch.id}
 					branchName={data.branch.name}
 					restaurantName={data.business.name}
@@ -1230,13 +1820,50 @@ export function PosWorkspace({ sessionId }: { sessionId?: string }) {
 						if (payment.kind === 'cart') await submit('pay', payments);
 						else {
 							try {
-								const result = await settleOrder.mutateAsync({
-									branchId: data.branch.id,
-									sessionId,
-									orderId: payment.orderId,
-									payments,
-								});
-								await refresh();
+								const localDocument = offlineRepository?.order(payment.orderId);
+								let result: PosOrder;
+								if (offlineRepository && localDocument) {
+									const order = decodePosOfflineValue<PosOrder>(
+										localDocument.preview,
+									);
+									const now = new Date();
+									result = {
+										...order,
+										status: 'completed',
+										paymentStatus: 'paid',
+										paymentMethod: payments[0]?.method ?? null,
+										paidAt: now,
+										completedAt: now,
+										updatedAt: now,
+										payments: payments.map((allocation, index) => ({
+											id: `${order.id}:payment:${index}`,
+											orderId: order.id,
+											restaurantId: data.branch.id,
+											cashierId: data.operator.id,
+											registerSessionId: data.register?.id ?? null,
+											paymentConfigurationId: null,
+											paymentAccountId: allocation.paymentAccountId,
+											paymentAccountSnapshot: null,
+											method: allocation.method,
+											kind: 'payment',
+											amount: Math.round(allocation.amount * 100),
+											createdAt: now,
+										})),
+									};
+									await offlineRepository.settleOrder(
+										order.id,
+										payments,
+										result,
+									);
+								} else {
+									result = await settleOrder.mutateAsync({
+										branchId: data.branch.id,
+										sessionId,
+										orderId: payment.orderId,
+										payments,
+									});
+									await refresh();
+								}
 								setPayment(null);
 								setShowOrders(false);
 								resetCart();
@@ -2902,7 +3529,7 @@ function ItemOptionsDialog({
 }
 
 function CustomerDialog({
-	branchId,
+	repository,
 	operatorId,
 	selectedCustomerId,
 	onClose,
@@ -2910,7 +3537,7 @@ function CustomerDialog({
 	onSelect,
 	onSelectedCustomerChange,
 }: {
-	branchId: string;
+	repository: PosOfflineRepository | null;
 	operatorId: string;
 	selectedCustomerId: string | null;
 	onClose: () => void;
@@ -2918,7 +3545,6 @@ function CustomerDialog({
 	onSelect: (value: PosCustomer) => void;
 	onSelectedCustomerChange: (value: PosCustomer | null) => void;
 }) {
-	const queryClient = useQueryClient();
 	const [search, setSearch] = useState('');
 	const [editingCustomer, setEditingCustomer] = useState<
 		PosCustomer | null | undefined
@@ -2930,21 +3556,24 @@ function CustomerDialog({
 		notes: '',
 	});
 	const [formError, setFormError] = useState('');
+	const [saving, setSaving] = useState(false);
 	const [confirmDelete, setConfirmDelete] = useState(false);
 	const debouncedSearch = useDebouncedValue(search.trim());
-	const query = useQuery({
-		...orpc.pos.searchCustomers.queryOptions({
-			input: { branchId, search: debouncedSearch },
-		}),
-	});
-	const create = useMutation(orpc.pos.createCustomer.mutationOptions());
-	const update = useMutation(orpc.pos.updateCustomer.mutationOptions());
-	const remove = useMutation(orpc.pos.deleteCustomer.mutationOptions());
-	const setStatus = useMutation(orpc.pos.setCustomerStatus.mutationOptions());
-	const refreshCustomers = () =>
-		queryClient.invalidateQueries({
-			queryKey: orpc.pos.searchCustomers.key(),
-		});
+	const [, setCustomerVersion] = useState(0);
+	useEffect(() => {
+		if (!repository) return;
+		const subscription = repository.customers.subscribeChanges(() =>
+			setCustomerVersion((value) => value + 1),
+		);
+		return () => subscription.unsubscribe();
+	}, [repository]);
+	const customerRows = repository
+		? repository.listCustomers(debouncedSearch).map((document) => ({
+				...document,
+				bannedAt: document.bannedAt ? new Date(document.bannedAt) : null,
+				createdAt: new Date(document.createdAt),
+			}))
+		: [];
 	const beginCreate = () => {
 		setEditingCustomer(null);
 		setDraft({ name: '', email: '', phone: '', notes: '' });
@@ -2990,27 +3619,44 @@ function CustomerDialog({
 							return;
 						}
 						try {
+							if (!repository)
+								throw new Error('Offline customer storage is still starting');
+							setSaving(true);
 							const input = {
-								branchId,
 								name: draft.name.trim(),
 								email: draft.email.trim().toLowerCase(),
 								phone: draft.phone.trim(),
 								notes: draft.notes.trim(),
 							};
 							if (editingCustomer) {
-								const saved = await update.mutateAsync({
-									...input,
-									id: editingCustomer.id,
-								});
+								const document = await repository.updateCustomer(
+									editingCustomer.id,
+									input,
+								);
+								if (!document)
+									throw new Error('Customer not found on this device');
+								const saved = {
+									...document,
+									bannedAt: document.bannedAt
+										? new Date(document.bannedAt)
+										: null,
+									createdAt: new Date(document.createdAt),
+								};
 								if (selectedCustomerId === saved.id)
 									onSelectedCustomerChange(saved);
 							} else {
-								const created = await create.mutateAsync(input);
-								await refreshCustomers();
+								const document = await repository.createCustomer({
+									operatorId,
+									...input,
+								});
+								const created = {
+									...document,
+									bannedAt: null,
+									createdAt: new Date(document.createdAt),
+								};
 								onSelect(created);
 								return;
 							}
-							await refreshCustomers();
 							setEditingCustomer(undefined);
 						} catch (cause) {
 							setFormError(
@@ -3018,6 +3664,8 @@ function CustomerDialog({
 									? cause.message
 									: m.unable_save_customer(),
 							);
+						} finally {
+							setSaving(false);
 						}
 					}}
 				>
@@ -3084,19 +3732,24 @@ function CustomerDialog({
 								<div className="flex flex-wrap gap-2">
 									<button
 										type="button"
-										disabled={setStatus.isPending}
+										disabled={saving}
 										onClick={async () => {
 											setFormError('');
 											try {
+												if (!repository)
+													throw new Error(
+														'Offline customer storage is still starting',
+													);
+												setSaving(true);
 												const status: PosCustomer['status'] =
 													editingCustomer.status === 'banned'
 														? 'active'
 														: 'banned';
-												await setStatus.mutateAsync({
-													branchId,
-													id: editingCustomer.id,
+												await repository.setCustomerStatus(
+													editingCustomer.id,
 													status,
-												});
+													operatorId,
+												);
 												const changed = {
 													...editingCustomer,
 													status,
@@ -3107,13 +3760,14 @@ function CustomerDialog({
 													onSelectedCustomerChange(
 														status === 'banned' ? null : changed,
 													);
-												await refreshCustomers();
 											} catch (cause) {
 												setFormError(
 													cause instanceof Error
 														? cause.message
 														: m.unable_save_customer(),
 												);
+											} finally {
+												setSaving(false);
 											}
 										}}
 										className="inline-flex h-10 items-center gap-2 rounded-xl border border-amber-300 px-3 text-xs font-black text-amber-800 disabled:opacity-40"
@@ -3152,17 +3806,18 @@ function CustomerDialog({
 											</button>
 											<button
 												type="button"
-												disabled={remove.isPending}
+												disabled={saving}
 												onClick={async () => {
 													setFormError('');
 													try {
-														await remove.mutateAsync({
-															branchId,
-															id: editingCustomer.id,
-														});
+														if (!repository)
+															throw new Error(
+																'Offline customer storage is still starting',
+															);
+														setSaving(true);
+														await repository.deleteCustomer(editingCustomer.id);
 														if (selectedCustomerId === editingCustomer.id)
 															onSelectedCustomerChange(null);
-														await refreshCustomers();
 														setEditingCustomer(undefined);
 													} catch (cause) {
 														setFormError(
@@ -3170,11 +3825,13 @@ function CustomerDialog({
 																? cause.message
 																: m.unable_delete_customer(),
 														);
+													} finally {
+														setSaving(false);
 													}
 												}}
 												className="h-9 rounded-lg bg-red-600 px-3 text-xs font-bold text-white disabled:opacity-40"
 											>
-												{remove.isPending ? m.saving() : m.delete()}
+												{saving ? m.saving() : m.delete()}
 											</button>
 										</div>
 									</div>
@@ -3197,12 +3854,10 @@ function CustomerDialog({
 						</button>
 						<button
 							type="submit"
-							disabled={
-								create.isPending || update.isPending || !draft.name.trim()
-							}
+							disabled={saving || !draft.name.trim() || !repository}
 							className="h-10 rounded-xl bg-brand px-4 text-sm font-black text-white disabled:opacity-40"
 						>
-							{create.isPending || update.isPending
+							{saving
 								? m.saving()
 								: editingCustomer
 									? m.save_customer()
@@ -3237,7 +3892,7 @@ function CustomerDialog({
 								placeholder={m.customer_search()}
 								className="h-14 w-full rounded-2xl border border-neutral-200 bg-transparent pl-12 pr-11 text-sm outline-none focus:border-brand"
 							/>
-							{search !== debouncedSearch || query.isFetching ? (
+							{search !== debouncedSearch ? (
 								<LoaderCircle
 									size={17}
 									className="absolute right-4 top-[18px] animate-spin text-neutral-400"
@@ -3267,13 +3922,13 @@ function CustomerDialog({
 						<div className="my-2 px-3 text-[11px] font-black uppercase tracking-[.14em] text-neutral-400">
 							{search.trim() ? m.search_results() : m.recent_customers()}
 						</div>
-						{query.isError && (
-							<p className="m-2 rounded-xl bg-red-50 p-3 text-sm font-semibold text-red-700">
-								{query.error.message}
+						{!repository && (
+							<p className="m-2 rounded-xl bg-amber-50 p-3 text-sm font-semibold text-amber-800">
+								Offline customer storage is starting…
 							</p>
 						)}
 						<div className="grid gap-1">
-							{query.data?.map((customer) => (
+							{customerRows.map((customer) => (
 								<div
 									key={customer.id}
 									className={`flex items-center rounded-2xl transition ${customer.status === 'banned' ? 'bg-red-50/70' : selectedCustomerId === customer.id ? 'bg-brand/10 ring-1 ring-brand/20' : 'hover:bg-neutral-50'}`}
@@ -3337,7 +3992,7 @@ function CustomerDialog({
 								</div>
 							))}
 						</div>
-						{!query.isPending && !query.isError && query.data?.length === 0 && (
+						{repository && customerRows.length === 0 && (
 							<div className="px-6 py-14 text-center text-neutral-400">
 								<UserRound className="mx-auto" size={28} />
 								<p className="mt-3 text-sm font-bold">
@@ -3355,6 +4010,9 @@ function CustomerDialog({
 
 function OrdersDrawer({
 	orders,
+	activeOrderReplicas,
+	repository,
+	online,
 	branchId,
 	branchName,
 	restaurantName,
@@ -3363,7 +4021,10 @@ function OrdersDrawer({
 	onClose,
 	onRestore,
 }: {
-	orders: Awaited<ReturnType<typeof orpcClient.pos.listActiveOrders>>;
+	orders: Array<PosActiveOrder | PosOrder>;
+	activeOrderReplicas: PosOrderReplicaDocument[];
+	repository: PosOfflineRepository | null;
+	online: boolean;
 	branchId: string;
 	branchName: string;
 	restaurantName: string;
@@ -3386,6 +4047,7 @@ function OrdersDrawer({
 	const [cancelError, setCancelError] = useState('');
 	const [verifyPaymentError, setVerifyPaymentError] = useState('');
 	const [feedback, setFeedback] = useState('');
+	const [workflowPending, setWorkflowPending] = useState(false);
 	const [refundReceipt, setRefundReceipt] = useState<RefundReceiptData | null>(
 		null,
 	);
@@ -3401,10 +4063,24 @@ function OrdersDrawer({
 			}),
 			initialPageParam: null,
 			getNextPageParam: (page) => page.nextCursor ?? undefined,
-			enabled: tab === 'past',
+			enabled: tab === 'past' && online,
+			retry: false,
 			placeholderData: (previous) => previous,
 		}),
 	);
+	const selectedActiveCandidate = orders.find(
+		(order) => order.id === selectedOrderId,
+	);
+	const selectedActiveOrder =
+		selectedActiveCandidate && isPosOrder(selectedActiveCandidate)
+			? selectedActiveCandidate
+			: undefined;
+	const selectedLocalDocument = selectedOrderId
+		? repository?.order(selectedOrderId)
+		: undefined;
+	const selectedLocalOrder = selectedLocalDocument
+		? decodePosOfflineValue<PosOrder>(selectedLocalDocument.preview)
+		: undefined;
 	const selectedOrder = useQuery({
 		...orpc.pos.getOrder.queryOptions({
 			input: {
@@ -3412,18 +4088,30 @@ function OrdersDrawer({
 				orderId: selectedOrderId ?? 'pending',
 			},
 		}),
-		enabled: Boolean(selectedOrderId),
+		enabled:
+			Boolean(selectedOrderId) &&
+			!selectedActiveOrder &&
+			!selectedLocalOrder &&
+			online,
+		retry: false,
 	});
+	const selectedDetail =
+		selectedLocalOrder ?? selectedActiveOrder ?? selectedOrder.data;
 	const refund = useMutation(orpc.pos.refundOrder.mutationOptions());
 	const cancel = useMutation(orpc.pos.cancelOrder.mutationOptions());
-	const serve = useMutation(orpc.pos.serveOrder.mutationOptions());
-	const updateKitchen = useMutation(
-		orpc.pos.updateKitchenStatus.mutationOptions(),
-	);
 	const confirmPayment = useMutation(
 		orpc.pos.confirmPendingPayment.mutationOptions(),
 	);
 	const pastRows = pastOrders.data?.pages.flatMap((page) => page.items) ?? [];
+	const ensureLocalOrder = async (orderId: string) => {
+		if (!repository)
+			throw new Error('Offline storage is still starting. Try again.');
+		if (repository.order(orderId)) return;
+		const replica = activeOrderReplicas.find((order) => order.id === orderId);
+		if (!replica)
+			throw new Error('This order is not available offline on this terminal');
+		await repository.importOrder(replica);
+	};
 	const selectTab = (value: 'active' | 'past') => {
 		setTab(value);
 		setSelectedOrderId(null);
@@ -3493,7 +4181,7 @@ function OrdersDrawer({
 							{tab === 'active'
 								? m.held_ongoing()
 								: m.past_order_count({
-										count: pastOrders.data?.pages[0]?.total ?? 0,
+										count: online ? (pastOrders.data?.pages[0]?.total ?? 0) : 0,
 									})}
 						</p>
 					</div>
@@ -3510,7 +4198,11 @@ function OrdersDrawer({
 					{(
 						[
 							['active', m.active_orders(), orders.length],
-							['past', m.past_orders(), pastOrders.data?.pages[0]?.total ?? 0],
+							[
+								'past',
+								m.past_orders(),
+								online ? (pastOrders.data?.pages[0]?.total ?? 0) : 0,
+							],
 						] as const
 					).map(([value, label, count]) => (
 						<button
@@ -3541,17 +4233,20 @@ function OrdersDrawer({
 							/>
 							<input
 								type="search"
+								disabled={!online}
 								value={search}
 								onChange={(event) => setSearch(event.target.value)}
 								placeholder={m.search_past_orders()}
 								className="h-11 w-full rounded-lg border border-neutral-300 bg-white pl-10 pr-10 text-sm font-semibold outline-none transition focus:border-brand focus:ring-3 focus:ring-brand/10"
 							/>
-							{pastOrders.isFetching && !pastOrders.isFetchingNextPage && (
-								<LoaderCircle
-									size={16}
-									className="absolute right-3 top-1/2 -translate-y-1/2 animate-spin text-brand"
-								/>
-							)}
+							{online &&
+								pastOrders.isFetching &&
+								!pastOrders.isFetchingNextPage && (
+									<LoaderCircle
+										size={16}
+										className="absolute right-3 top-1/2 -translate-y-1/2 animate-spin text-brand"
+									/>
+								)}
 						</label>
 						<div className="flex gap-2 overflow-x-auto pb-1">
 							{(
@@ -3604,20 +4299,26 @@ function OrdersDrawer({
 
 					{selectedOrderId && (
 						<>
-							{selectedOrder.isPending && (
+							{!selectedDetail && selectedOrder.isPending && online && (
 								<div className="grid min-h-64 place-items-center">
 									<LoaderCircle className="animate-spin text-brand" size={24} />
 								</div>
 							)}
-							{selectedOrder.isError && (
+							{!selectedDetail && !online && (
+								<OrderDrawerEmpty
+									icon={<WifiOff size={26} />}
+									message="No connection. This order is not stored on this terminal."
+								/>
+							)}
+							{!selectedDetail && selectedOrder.isError && online && (
 								<OrderDrawerEmpty
 									icon={<ReceiptText size={26} />}
 									message={selectedOrder.error.message}
 								/>
 							)}
-							{selectedOrder.data && (
+							{selectedDetail && (
 								<PastOrderDetail
-									order={selectedOrder.data}
+									order={selectedDetail}
 									feedback={feedback}
 									onBack={() => {
 										setSelectedOrderId(null);
@@ -3639,19 +4340,31 @@ function OrdersDrawer({
 										setShowVerifyPayment(true);
 									}}
 									verifyingPayment={confirmPayment.isPending}
-									updatingKitchen={updateKitchen.isPending}
+									updatingKitchen={workflowPending}
 									onKitchenStatus={async (kitchenStatus) => {
 										setFeedback('');
+										setWorkflowPending(true);
 										try {
-											await updateKitchen.mutateAsync({
-												branchId,
-												orderId: selectedOrder.data.id,
-												kitchenStatus,
+											const next = nextCashierKitchenState({
+												orderStatus: selectedDetail.status,
+												paymentStatus: selectedDetail.paymentStatus,
+												kitchenStatus: selectedDetail.kitchenStatus,
+												nextKitchenStatus: kitchenStatus,
 											});
-											await queryClient.invalidateQueries({
-												queryKey: orpc.pos.listActiveOrders.key(),
-											});
-											await selectedOrder.refetch();
+											await ensureLocalOrder(selectedDetail.id);
+											await repository?.applyOrderWorkflow(
+												selectedDetail.id,
+												{ type: 'kitchen', kitchenStatus },
+												{
+													...selectedDetail,
+													...next,
+													completedAt:
+														next.status === 'completed'
+															? (selectedDetail.completedAt ?? new Date())
+															: null,
+													updatedAt: new Date(),
+												},
+											);
 											setFeedback(m.order_status_updated());
 											playPosFeedback('success', soundEnabled);
 										} catch (cause) {
@@ -3661,26 +4374,32 @@ function OrdersDrawer({
 													? cause.message
 													: m.unable_update_order(),
 											);
+										} finally {
+											setWorkflowPending(false);
 										}
 									}}
-									serving={serve.isPending}
+									serving={workflowPending}
 									onServe={async () => {
 										setFeedback('');
+										setWorkflowPending(true);
 										try {
-											await serve.mutateAsync({
-												branchId,
-												sessionId,
-												orderId: selectedOrder.data.id,
+											const next = nextOrderWorkflowState({
+												action: 'mark_served',
+												orderStatus: selectedDetail.status,
+												paymentStatus: selectedDetail.paymentStatus,
+												kitchenStatus: selectedDetail.kitchenStatus,
 											});
-											await Promise.all([
-												queryClient.invalidateQueries({
-													queryKey: orpc.pos.listPastOrders.key(),
-												}),
-												queryClient.invalidateQueries({
-													queryKey: orpc.pos.listActiveOrders.key(),
-												}),
-											]);
-											await selectedOrder.refetch();
+											await ensureLocalOrder(selectedDetail.id);
+											await repository?.applyOrderWorkflow(
+												selectedDetail.id,
+												{ type: 'serve' },
+												{
+													...selectedDetail,
+													...next,
+													completedAt: selectedDetail.completedAt ?? new Date(),
+													updatedAt: new Date(),
+												},
+											);
 											setFeedback(m.order_status_updated());
 											playPosFeedback('success', soundEnabled);
 										} catch (cause) {
@@ -3690,10 +4409,12 @@ function OrdersDrawer({
 													? cause.message
 													: m.unable_update_order(),
 											);
+										} finally {
+											setWorkflowPending(false);
 										}
 									}}
 									onPrintRefund={(refundId) =>
-										showRefundReceipt(selectedOrder.data, refundId)
+										showRefundReceipt(selectedDetail, refundId)
 									}
 								/>
 							)}
@@ -3702,53 +4423,63 @@ function OrdersDrawer({
 
 					{tab === 'past' && !selectedOrderId && (
 						<div className="space-y-3 p-4">
-							{pastOrders.isPending && (
+							{!online && (
+								<OrderDrawerEmpty
+									icon={<WifiOff size={26} />}
+									message="No connection. Past orders are available when the backend is connected."
+								/>
+							)}
+							{online && pastOrders.isPending && (
 								<div className="grid min-h-64 place-items-center">
 									<LoaderCircle className="animate-spin text-brand" size={24} />
 								</div>
 							)}
-							{pastOrders.isError && (
+							{online && pastOrders.isError && (
 								<OrderDrawerEmpty
 									icon={<History size={26} />}
 									message={pastOrders.error.message}
 								/>
 							)}
-							{pastRows.map(({ order, cashierName, customerName }) => (
-								<button
-									key={order.id}
-									type="button"
-									onClick={() => {
-										setFeedback('');
-										setSelectedOrderId(order.id);
-									}}
-									className="w-full rounded-xl border border-neutral-200 bg-white p-4 text-left transition hover:border-brand/40 hover:shadow-sm active:scale-[.99]"
-								>
-									<div className="flex items-start justify-between gap-3">
-										<div className="min-w-0">
-											<p className="truncate font-mono text-base font-black">
-												{orderQueueReference(order.orderRef, order.id)}
-											</p>
-											<p className="mt-0.5 truncate font-mono text-[10px] font-bold text-neutral-400">
-												{orderReference(order.orderRef, order.id)}
-											</p>
-											<p className="mt-1 truncate text-xs font-semibold text-neutral-500">
-												{order.alias?.trim() ? `${order.alias.trim()} · ` : ''}
-												{customerName ?? m.walk_in()} · {cashierName}
+							{online &&
+								pastRows.map(({ order, cashierName, customerName }) => (
+									<button
+										key={order.id}
+										type="button"
+										onClick={() => {
+											setFeedback('');
+											setSelectedOrderId(order.id);
+										}}
+										className="w-full rounded-xl border border-neutral-200 bg-white p-4 text-left transition hover:border-brand/40 hover:shadow-sm active:scale-[.99]"
+									>
+										<div className="flex items-start justify-between gap-3">
+											<div className="min-w-0">
+												<p className="truncate font-mono text-base font-black">
+													{orderQueueReference(order.orderRef, order.id)}
+												</p>
+												<p className="mt-0.5 truncate font-mono text-[10px] font-bold text-neutral-400">
+													{orderReference(order.orderRef, order.id)}
+												</p>
+												<p className="mt-1 truncate text-xs font-semibold text-neutral-500">
+													{order.alias?.trim()
+														? `${order.alias.trim()} · `
+														: ''}
+													{customerName ?? m.walk_in()} · {cashierName}
+												</p>
+											</div>
+											<p className="shrink-0 font-mono font-black">
+												${(order.total / 100).toFixed(2)}
 											</p>
 										</div>
-										<p className="shrink-0 font-mono font-black">
-											${(order.total / 100).toFixed(2)}
-										</p>
-									</div>
-									<div className="mt-3 flex items-center justify-between gap-3">
-										<OrderStatusBadges order={order} />
-										<span className="text-xs font-semibold text-neutral-500">
-											{new Date(order.createdAt).toLocaleString()}
-										</span>
-									</div>
-								</button>
-							))}
-							{!pastOrders.isPending &&
+										<div className="mt-3 flex items-center justify-between gap-3">
+											<OrderStatusBadges order={order} />
+											<span className="text-xs font-semibold text-neutral-500">
+												{new Date(order.createdAt).toLocaleString()}
+											</span>
+										</div>
+									</button>
+								))}
+							{online &&
+								!pastOrders.isPending &&
 								!pastOrders.isError &&
 								pastRows.length === 0 && (
 									<OrderDrawerEmpty
@@ -3756,7 +4487,7 @@ function OrdersDrawer({
 										message={m.no_past_orders()}
 									/>
 								)}
-							{pastOrders.hasNextPage && (
+							{online && pastOrders.hasNextPage && (
 								<button
 									type="button"
 									disabled={pastOrders.isFetchingNextPage}
@@ -3772,9 +4503,9 @@ function OrdersDrawer({
 					)}
 				</div>
 			</aside>
-			{showRefund && selectedOrder.data && (
+			{showRefund && selectedDetail && (
 				<PosItemRefundDialog
-					order={selectedOrder.data}
+					order={selectedDetail}
 					pending={refund.isPending}
 					error={refundError}
 					onClose={closeRefund}
@@ -3782,7 +4513,7 @@ function OrdersDrawer({
 						setRefundError('');
 						try {
 							const result = await refund.mutateAsync({
-								id: selectedOrder.data.id,
+								id: selectedDetail.id,
 								branchId,
 								sessionId,
 								items,
@@ -3815,9 +4546,9 @@ function OrdersDrawer({
 					}}
 				/>
 			)}
-			{showCancel && selectedOrder.data && (
+			{showCancel && selectedDetail && (
 				<PosCancelOrderDialog
-					order={selectedOrder.data}
+					order={selectedDetail}
 					pending={cancel.isPending}
 					error={cancelError}
 					onClose={closeCancel}
@@ -3825,7 +4556,7 @@ function OrdersDrawer({
 						setCancelError('');
 						try {
 							await cancel.mutateAsync({
-								id: selectedOrder.data.id,
+								id: selectedDetail.id,
 								branchId,
 								sessionId,
 								confirmation,
@@ -3857,10 +4588,10 @@ function OrdersDrawer({
 				/>
 			)}
 			<DeleteConfirmDialog
-				open={showVerifyPayment && Boolean(selectedOrder.data?.pendingPayment)}
+				open={showVerifyPayment && Boolean(selectedDetail?.pendingPayment)}
 				entityName={
-					selectedOrder.data
-						? orderReference(selectedOrder.data.orderRef, selectedOrder.data.id)
+					selectedDetail
+						? orderReference(selectedDetail.orderRef, selectedDetail.id)
 						: ''
 				}
 				title={m.verify_payment()}
@@ -3872,7 +4603,7 @@ function OrdersDrawer({
 				icon={<ShieldCheck size={18} />}
 				onCancel={closeVerifyPayment}
 				onConfirm={async () => {
-					const order = selectedOrder.data;
+					const order = selectedDetail;
 					if (!order) return;
 					setVerifyPaymentError('');
 					try {

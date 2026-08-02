@@ -1,1 +1,0 @@
-ALTER TABLE `restaurants` ADD `time_format` text DEFAULT '24h' NOT NULL;

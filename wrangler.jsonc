@@ -112,7 +112,7 @@
 					"binding": "DB",
 					"database_name": "jiko-db",
 					"migrations_dir": "drizzle",
-					"database_id": "6ca528cd-36f2-407c-a688-8b6dd361f96a"
+					"database_id": "64f934e5-8b64-4ed6-a9ed-8ff1fb406dfc"
 				}
 			],
 			"send_email": [
@@ -136,7 +136,7 @@
 					"APP_SECRET",
 					"TURNSTILE_SECRET_KEY"
 				]
-			},
+			}
 		}
 	},
 	"observability": {

@@ -23,14 +23,18 @@ CREATE TABLE `categories` (
 	`id` text PRIMARY KEY NOT NULL,
 	`restaurant_id` text NOT NULL,
 	`name` text NOT NULL,
+	`description` text DEFAULT '{"en":""}' NOT NULL,
 	`code` text DEFAULT '' NOT NULL,
 	`slug` text NOT NULL,
 	`image_url` text,
+	`image_blur_hash` text,
 	`sort_order` integer DEFAULT 0 NOT NULL,
+	`updated_at` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
 	FOREIGN KEY (`restaurant_id`) REFERENCES `restaurants`(`id`) ON UPDATE no action ON DELETE cascade
 );
 --> statement-breakpoint
 CREATE INDEX `categories_restaurant_idx` ON `categories` (`restaurant_id`);--> statement-breakpoint
+CREATE UNIQUE INDEX `categories_restaurant_english_name_unique` ON `categories` (`restaurant_id`,lower(trim("name" ->> '$.en')));--> statement-breakpoint
 CREATE UNIQUE INDEX `categories_restaurant_slug_unique` ON `categories` (`restaurant_id`,`slug`);--> statement-breakpoint
 CREATE UNIQUE INDEX `categories_restaurant_code_unique` ON `categories` (`restaurant_id`,`code`);--> statement-breakpoint
 CREATE TABLE `customer_accounts` (
@@ -66,7 +70,7 @@ CREATE INDEX `customer_balance_transactions_customer_idx` ON `customer_balance_t
 CREATE INDEX `customer_balance_transactions_order_idx` ON `customer_balance_transactions` (`order_id`);--> statement-breakpoint
 CREATE TABLE `customer_order_requests` (
 	`id` text PRIMARY KEY NOT NULL,
-	`account_id` text NOT NULL,
+	`account_id` text,
 	`restaurant_id` text NOT NULL,
 	`idempotency_key` text NOT NULL,
 	`request_hash` text NOT NULL,
@@ -81,6 +85,7 @@ CREATE TABLE `customer_order_requests` (
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `customer_order_requests_account_restaurant_key_unique` ON `customer_order_requests` (`account_id`,`restaurant_id`,`idempotency_key`);--> statement-breakpoint
+CREATE UNIQUE INDEX `customer_order_requests_guest_restaurant_key_unique` ON `customer_order_requests` (`restaurant_id`,`idempotency_key`) WHERE "customer_order_requests"."account_id" is null;--> statement-breakpoint
 CREATE INDEX `customer_order_requests_order_idx` ON `customer_order_requests` (`order_id`);--> statement-breakpoint
 CREATE TABLE `customer_otp_challenges` (
 	`id` text PRIMARY KEY NOT NULL,
@@ -116,25 +121,34 @@ CREATE TABLE `customers` (
 	`id` text PRIMARY KEY NOT NULL,
 	`restaurant_id` text NOT NULL,
 	`account_id` text,
+	`created_by_user_id` text,
 	`name` text NOT NULL,
 	`email` text DEFAULT '' NOT NULL,
 	`phone` text DEFAULT '' NOT NULL,
 	`phone_key` text,
+	`email_key` text,
 	`notes` text DEFAULT '' NOT NULL,
 	`order_count` integer DEFAULT 0 NOT NULL,
 	`total_spent_in_cents` integer DEFAULT 0 NOT NULL,
 	`credit_balance` integer DEFAULT 0 NOT NULL,
 	`loyalty_points` integer DEFAULT 0 NOT NULL,
 	`lifetime_loyalty_points` integer DEFAULT 0 NOT NULL,
+	`status` text DEFAULT 'active' NOT NULL,
+	`banned_at` integer,
+	`banned_by_user_id` text,
 	`created_at` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
 	FOREIGN KEY (`restaurant_id`) REFERENCES `restaurants`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`account_id`) REFERENCES `customer_accounts`(`id`) ON UPDATE no action ON DELETE set null,
+	FOREIGN KEY (`created_by_user_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE set null,
+	FOREIGN KEY (`banned_by_user_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE set null,
 	CONSTRAINT "customers_credit_balance_non_negative" CHECK("customers"."credit_balance" >= 0),
 	CONSTRAINT "customers_loyalty_points_non_negative" CHECK("customers"."loyalty_points" >= 0)
 );
 --> statement-breakpoint
 CREATE INDEX `customers_restaurant_idx` ON `customers` (`restaurant_id`);--> statement-breakpoint
+CREATE INDEX `customers_created_by_user_idx` ON `customers` (`created_by_user_id`);--> statement-breakpoint
 CREATE UNIQUE INDEX `customers_restaurant_phone_key_unique` ON `customers` (`restaurant_id`,`phone_key`) WHERE "customers"."phone_key" is not null;--> statement-breakpoint
+CREATE UNIQUE INDEX `customers_restaurant_email_key_unique` ON `customers` (`restaurant_id`,`email_key`) WHERE "customers"."email_key" is not null;--> statement-breakpoint
 CREATE UNIQUE INDEX `customers_restaurant_account_unique` ON `customers` (`restaurant_id`,`account_id`) WHERE "customers"."account_id" is not null;--> statement-breakpoint
 CREATE TABLE `daily_order_sequences` (
 	`id` text PRIMARY KEY NOT NULL,
@@ -199,6 +213,28 @@ CREATE TABLE `discounts` (
 --> statement-breakpoint
 CREATE INDEX `discounts_restaurant_idx` ON `discounts` (`restaurant_id`);--> statement-breakpoint
 CREATE UNIQUE INDEX `discounts_restaurant_code_unique` ON `discounts` (`restaurant_id`,`code`);--> statement-breakpoint
+CREATE TABLE `display_login_attempts` (
+	`id` text PRIMARY KEY NOT NULL,
+	`display_token_id` text NOT NULL,
+	`ip_hash` text NOT NULL,
+	`attempted_at` integer NOT NULL,
+	FOREIGN KEY (`display_token_id`) REFERENCES `display_tokens`(`id`) ON UPDATE no action ON DELETE cascade
+);
+--> statement-breakpoint
+CREATE INDEX `display_login_attempts_token_ip_time_idx` ON `display_login_attempts` (`display_token_id`,`ip_hash`,`attempted_at`);--> statement-breakpoint
+CREATE TABLE `display_sessions` (
+	`id` text PRIMARY KEY NOT NULL,
+	`display_token_id` text NOT NULL,
+	`token_hash` text NOT NULL,
+	`created_at` integer NOT NULL,
+	`last_seen_at` integer NOT NULL,
+	`idle_expires_at` integer NOT NULL,
+	FOREIGN KEY (`display_token_id`) REFERENCES `display_tokens`(`id`) ON UPDATE no action ON DELETE cascade
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX `display_sessions_hash_unique` ON `display_sessions` (`token_hash`);--> statement-breakpoint
+CREATE INDEX `display_sessions_display_token_idx` ON `display_sessions` (`display_token_id`);--> statement-breakpoint
+CREATE INDEX `display_sessions_expiry_idx` ON `display_sessions` (`idle_expires_at`);--> statement-breakpoint
 CREATE TABLE `display_tokens` (
 	`id` text PRIMARY KEY NOT NULL,
 	`restaurant_id` text NOT NULL,
@@ -208,7 +244,9 @@ CREATE TABLE `display_tokens` (
 	`token_hash` text NOT NULL,
 	`token_prefix` text NOT NULL,
 	`token_ciphertext` text,
-	`revoked_at` integer,
+	`password_hash` text,
+	`password_ciphertext` text,
+	`password_updated_at` integer,
 	`created_at` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
 	FOREIGN KEY (`restaurant_id`) REFERENCES `restaurants`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`created_by_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE restrict
@@ -248,6 +286,7 @@ CREATE TABLE `item_branches` (
 	`restaurant_id` text NOT NULL,
 	`track_inventory` integer DEFAULT false NOT NULL,
 	`stock` integer DEFAULT 0 NOT NULL,
+	`is_available` integer DEFAULT true NOT NULL,
 	FOREIGN KEY (`item_id`) REFERENCES `items`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`restaurant_id`) REFERENCES `restaurants`(`id`) ON UPDATE no action ON DELETE cascade
 );
@@ -274,6 +313,7 @@ CREATE TABLE `items` (
 	`cost_price` integer DEFAULT 0 NOT NULL,
 	`sale_price` integer NOT NULL,
 	`image_url` text,
+	`image_blur_hash` text,
 	`badge` text,
 	`adjustable_price` integer DEFAULT false NOT NULL,
 	`track_inventory` integer DEFAULT false NOT NULL,
@@ -283,12 +323,14 @@ CREATE TABLE `items` (
 	`is_out_of_stock` integer DEFAULT false NOT NULL,
 	`is_available` integer DEFAULT true NOT NULL,
 	`sort_order` integer DEFAULT 0 NOT NULL,
+	`updated_at` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
 	FOREIGN KEY (`restaurant_id`) REFERENCES `restaurants`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`category_id`) REFERENCES `categories`(`id`) ON UPDATE no action ON DELETE set null
 );
 --> statement-breakpoint
 CREATE INDEX `items_restaurant_idx` ON `items` (`restaurant_id`);--> statement-breakpoint
 CREATE INDEX `items_category_idx` ON `items` (`category_id`);--> statement-breakpoint
+CREATE UNIQUE INDEX `items_restaurant_english_name_unique` ON `items` (`restaurant_id`,lower(trim("name" ->> '$.en')));--> statement-breakpoint
 CREATE UNIQUE INDEX `items_restaurant_slug_unique` ON `items` (`restaurant_id`,`slug`);--> statement-breakpoint
 CREATE TABLE `ledger_entries` (
 	`id` text PRIMARY KEY NOT NULL,
@@ -441,6 +483,7 @@ CREATE TABLE `orders` (
 	`restaurant_id` text NOT NULL,
 	`cashier_id` text,
 	`register_session_id` text,
+	`terminal_id` text,
 	`customer_id` text,
 	`floor_id` text,
 	`table_id` text,
@@ -477,6 +520,7 @@ CREATE TABLE `orders` (
 	FOREIGN KEY (`restaurant_id`) REFERENCES `restaurants`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`cashier_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE set null,
 	FOREIGN KEY (`register_session_id`) REFERENCES `pos_register_sessions`(`id`) ON UPDATE no action ON DELETE set null,
+	FOREIGN KEY (`terminal_id`) REFERENCES `pos_terminals`(`id`) ON UPDATE no action ON DELETE set null,
 	FOREIGN KEY (`customer_id`) REFERENCES `customers`(`id`) ON UPDATE no action ON DELETE set null,
 	FOREIGN KEY (`floor_id`) REFERENCES `dining_floors`(`id`) ON UPDATE no action ON DELETE set null,
 	FOREIGN KEY (`table_id`) REFERENCES `dining_tables`(`id`) ON UPDATE no action ON DELETE set null,
@@ -487,6 +531,7 @@ CREATE UNIQUE INDEX `orders_branch_date_number_unique` ON `orders` (`restaurant_
 CREATE UNIQUE INDEX `orders_branch_ref_unique` ON `orders` (`restaurant_id`,`order_ref`);--> statement-breakpoint
 CREATE INDEX `orders_branch_status_idx` ON `orders` (`restaurant_id`,`status`);--> statement-breakpoint
 CREATE INDEX `orders_cashier_idx` ON `orders` (`cashier_id`);--> statement-breakpoint
+CREATE INDEX `orders_terminal_idx` ON `orders` (`terminal_id`);--> statement-breakpoint
 CREATE INDEX `orders_customer_idx` ON `orders` (`customer_id`);--> statement-breakpoint
 CREATE TABLE `payment_intents` (
 	`id` text PRIMARY KEY NOT NULL,
@@ -512,6 +557,36 @@ CREATE TABLE `payment_intents` (
 --> statement-breakpoint
 CREATE INDEX `payment_intents_order_idx` ON `payment_intents` (`order_id`);--> statement-breakpoint
 CREATE INDEX `payment_intents_branch_status_idx` ON `payment_intents` (`restaurant_id`,`status`);--> statement-breakpoint
+CREATE TABLE `pos_device_activation_attempts` (
+	`id` text PRIMARY KEY NOT NULL,
+	`ip_hash` text NOT NULL,
+	`attempted_at` integer NOT NULL
+);
+--> statement-breakpoint
+CREATE INDEX `pos_device_activation_attempts_ip_time_idx` ON `pos_device_activation_attempts` (`ip_hash`,`attempted_at`);--> statement-breakpoint
+CREATE TABLE `pos_device_registrations` (
+	`id` text PRIMARY KEY NOT NULL,
+	`terminal_id` text NOT NULL,
+	`token_hash` text NOT NULL,
+	`created_at` integer NOT NULL,
+	`last_seen_at` integer NOT NULL,
+	`expires_at` integer NOT NULL,
+	`revoked_at` integer,
+	`device_type` text DEFAULT 'unknown' NOT NULL,
+	`platform` text DEFAULT 'Unknown' NOT NULL,
+	`platform_version` text DEFAULT '' NOT NULL,
+	`browser` text DEFAULT 'Unknown' NOT NULL,
+	`browser_version` text DEFAULT '' NOT NULL,
+	`model` text DEFAULT '' NOT NULL,
+	`user_agent` text DEFAULT '' NOT NULL,
+	`client_ip_hash` text DEFAULT '' NOT NULL,
+	`client_metadata` text DEFAULT '{}' NOT NULL,
+	FOREIGN KEY (`terminal_id`) REFERENCES `pos_terminals`(`id`) ON UPDATE no action ON DELETE cascade
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX `pos_device_registrations_token_hash_unique` ON `pos_device_registrations` (`token_hash`);--> statement-breakpoint
+CREATE UNIQUE INDEX `pos_device_registrations_terminal_active_unique` ON `pos_device_registrations` (`terminal_id`) WHERE "pos_device_registrations"."revoked_at" is null;--> statement-breakpoint
+CREATE INDEX `pos_device_registrations_expiry_idx` ON `pos_device_registrations` (`expires_at`);--> statement-breakpoint
 CREATE TABLE `pos_register_reconciliations` (
 	`id` text PRIMARY KEY NOT NULL,
 	`session_id` text NOT NULL,
@@ -556,6 +631,29 @@ CREATE TABLE `pos_register_sessions` (
 CREATE INDEX `pos_register_sessions_branch_idx` ON `pos_register_sessions` (`restaurant_id`);--> statement-breakpoint
 CREATE INDEX `pos_register_sessions_opened_by_idx` ON `pos_register_sessions` (`opened_by_id`);--> statement-breakpoint
 CREATE UNIQUE INDEX `pos_register_sessions_unique_open_cashier` ON `pos_register_sessions` (`restaurant_id`,`opened_by_id`) WHERE "pos_register_sessions"."status" = 'open';--> statement-breakpoint
+CREATE TABLE `pos_terminals` (
+	`id` text PRIMARY KEY NOT NULL,
+	`restaurant_id` text NOT NULL,
+	`branch_id` text NOT NULL,
+	`created_by_id` text NOT NULL,
+	`code` text NOT NULL,
+	`name` text NOT NULL,
+	`enabled` integer DEFAULT true NOT NULL,
+	`activation_code_hash` text NOT NULL,
+	`activation_code_ciphertext` text,
+	`activation_code_expires_at` integer NOT NULL,
+	`activation_code_used_at` integer,
+	`deleted_at` integer,
+	`created_at` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+	`updated_at` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+	FOREIGN KEY (`restaurant_id`) REFERENCES `restaurants`(`id`) ON UPDATE no action ON DELETE cascade,
+	FOREIGN KEY (`branch_id`) REFERENCES `restaurants`(`id`) ON UPDATE no action ON DELETE cascade,
+	FOREIGN KEY (`created_by_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE restrict
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX `pos_terminals_activation_code_hash_unique` ON `pos_terminals` (`activation_code_hash`);--> statement-breakpoint
+CREATE UNIQUE INDEX `pos_terminals_restaurant_code_unique` ON `pos_terminals` (`restaurant_id`,lower(trim("code")));--> statement-breakpoint
+CREATE INDEX `pos_terminals_branch_idx` ON `pos_terminals` (`branch_id`);--> statement-breakpoint
 CREATE TABLE `restaurant_help_channels` (
 	`id` text PRIMARY KEY NOT NULL,
 	`restaurant_id` text NOT NULL,
@@ -653,10 +751,14 @@ CREATE TABLE `restaurants` (
 	`track_inventory` integer DEFAULT false NOT NULL,
 	`pos_cash_counting_enabled` integer DEFAULT false NOT NULL,
 	`time_zone` text DEFAULT 'Africa/Mogadishu' NOT NULL,
+	`time_format` text DEFAULT '24h' NOT NULL,
 	`opening_hours` text DEFAULT '{"mon":{"closed":false,"open":"08:00","close":"22:00"},"tue":{"closed":false,"open":"08:00","close":"22:00"},"wed":{"closed":false,"open":"08:00","close":"22:00"},"thu":{"closed":false,"open":"08:00","close":"22:00"},"fri":{"closed":false,"open":"08:00","close":"23:00"},"sat":{"closed":false,"open":"08:00","close":"23:00"},"sun":{"closed":false,"open":"08:00","close":"22:00"}}' NOT NULL,
 	`use_shared_opening_hours` integer DEFAULT true NOT NULL,
 	`is_published` integer DEFAULT true NOT NULL,
+	`disabled_at` integer,
 	`storefront_style` text DEFAULT 'showcase' NOT NULL,
+	`storefront_brand_color` text DEFAULT '#6B5B95' NOT NULL,
+	`storefront_accent_color` text DEFAULT '#FF6E61' NOT NULL,
 	`created_at` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
 	`updated_at` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
 	FOREIGN KEY (`owner_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE cascade,

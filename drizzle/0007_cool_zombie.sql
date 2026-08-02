@@ -1,1 +1,0 @@
-ALTER TABLE `items` ADD `image_blur_hash` text;

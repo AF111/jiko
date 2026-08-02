@@ -1,1 +1,0 @@
-ALTER TABLE `categories` ADD `description` text DEFAULT '{"en":""}' NOT NULL;

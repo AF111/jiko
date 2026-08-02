@@ -1,2 +1,0 @@
-CREATE UNIQUE INDEX `categories_restaurant_english_name_unique` ON `categories` (`restaurant_id`,lower(trim("name" ->> '$.en')));--> statement-breakpoint
-CREATE UNIQUE INDEX `items_restaurant_english_name_unique` ON `items` (`restaurant_id`,lower(trim("name" ->> '$.en')));

@@ -1,1 +1,0 @@
-ALTER TABLE `item_branches` ADD `is_available` integer DEFAULT true NOT NULL;

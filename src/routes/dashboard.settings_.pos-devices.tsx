@@ -1,13 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, getRouteApi } from '@tanstack/react-router';
 import {
-	Copy,
-	Eye,
-	EyeOff,
+	ClipboardCopy,
 	MonitorSmartphone,
 	Pencil,
 	Plus,
-	RefreshCw,
 	ShieldOff,
 	Trash2,
 } from 'lucide-react';
@@ -24,6 +21,7 @@ import {
 } from '#/components/admin/admin-ui';
 import { requireDashboardRole } from '#/lib/dashboard-route-access';
 import { errorMessage } from '#/lib/errors';
+import { shortOrganizationId } from '#/lib/terminal-organization-id';
 import { orpc } from '#/orpc/client';
 import { m } from '#/paraglide/messages';
 
@@ -38,33 +36,46 @@ function PosDevicesPage() {
 	const client = useQueryClient();
 	const query = useQuery(orpc.pos.listTerminals.queryOptions());
 	const create = useMutation(orpc.pos.createTerminal.mutationOptions());
-	const regenerate = useMutation(
-		orpc.pos.regenerateTerminalActivationCode.mutationOptions(),
+	const rotate = useMutation(
+		orpc.pos.rotateTerminalActivation.mutationOptions(),
 	);
 	const revoke = useMutation(
 		orpc.pos.revokeTerminalRegistration.mutationOptions(),
 	);
 	const update = useMutation(orpc.pos.updateTerminal.mutationOptions());
 	const remove = useMutation(orpc.pos.deleteTerminal.mutationOptions());
-	const [code, setCode] = useState('');
 	const [name, setName] = useState('');
+	const [createdActivation, setCreatedActivation] = useState<{
+		terminalCode: string;
+		terminalName: string;
+		organizationCode: string;
+		activationCode: string;
+		expiresAt: Date;
+	} | null>(null);
 	const [editingTerminalId, setEditingTerminalId] = useState<string | null>(
 		null,
 	);
-	const [editCode, setEditCode] = useState('');
 	const [editName, setEditName] = useState('');
-	const [branchId, setBranchId] = useState(
-		dashboard.activeBranch?.id ?? dashboard.branches[0]?.id ?? '',
-	);
-	const [visibleCodes, setVisibleCodes] = useState<Set<string>>(
-		() => new Set(),
-	);
 	const [feedback, setFeedback] = useState<{
 		kind: 'success' | 'error';
 		message: string;
 	} | null>(null);
 	const refresh = () =>
 		client.invalidateQueries({ queryKey: orpc.pos.listTerminals.key() });
+	const revealActivation = (result: {
+		code: string;
+		name: string;
+		organizationCode: string;
+		activationCode: string;
+		expiresAt: Date;
+	}) =>
+		setCreatedActivation({
+			terminalCode: result.code,
+			terminalName: result.name,
+			organizationCode: result.organizationCode,
+			activationCode: result.activationCode,
+			expiresAt: result.expiresAt,
+		});
 	const run = async (action: () => Promise<unknown>, success: string) => {
 		setFeedback(null);
 		try {
@@ -94,50 +105,90 @@ function PosDevicesPage() {
 			{feedback && <Feedback {...feedback} />}
 			<Card>
 				<CardHeader
-					title={m.add_pos_device()}
-					description={m.add_pos_device_description()}
+					title="Create a POS terminal"
+					description="Name the terminal. Jiko will generate its one-time activation code."
 				/>
+				<div className="mx-5 mt-5 rounded-ui border border-ui-border bg-surface-muted p-4">
+					<p className="text-xs font-bold uppercase tracking-wide text-muted">
+						Organization code
+					</p>
+					<code className="mt-1 block text-lg font-black tracking-wider">
+						{dashboard.restaurant
+							? shortOrganizationId(dashboard.restaurant.id)
+							: 'Unavailable'}
+					</code>
+					<p className="mt-1 text-xs text-muted">
+						The POS device will need this code and the one-time activation code
+						generated after creation. The terminal will be assigned to{' '}
+						<strong>
+							{dashboard.activeBranch?.name ?? 'the active location'}
+						</strong>
+						.
+					</p>
+				</div>
+				{createdActivation && (
+					<div className="mx-5 mt-4 rounded-ui border border-brand/30 bg-info-tint p-5">
+						<p className="text-sm font-black text-foreground">
+							{createdActivation.terminalName} ({createdActivation.terminalCode}
+							)
+						</p>
+						<p className="mt-1 text-xs text-muted">
+							Enter these details on `/pos`. This activation code is displayed
+							only now and expires{' '}
+							{createdActivation.expiresAt.toLocaleString()}.
+						</p>
+						<div className="mt-4 grid gap-3 sm:grid-cols-2">
+							<div className="rounded-ui bg-surface p-3">
+								<p className="text-[11px] font-bold uppercase tracking-wide text-muted">
+									Organization code
+								</p>
+								<code className="mt-1 block text-xl font-black tracking-widest">
+									{createdActivation.organizationCode}
+								</code>
+							</div>
+							<div className="rounded-ui bg-surface p-3">
+								<p className="text-[11px] font-bold uppercase tracking-wide text-muted">
+									Activation code
+								</p>
+								<code className="mt-1 block text-xl font-black tracking-widest text-brand">
+									{createdActivation.activationCode}
+								</code>
+							</div>
+						</div>
+						<Button
+							size="small"
+							className="mt-3"
+							onClick={() =>
+								void navigator.clipboard.writeText(
+									`Organization: ${createdActivation.organizationCode}\nActivation: ${createdActivation.activationCode}`,
+								)
+							}
+						>
+							<ClipboardCopy size={15} /> Copy setup codes
+						</Button>
+					</div>
+				)}
 				<form
 					onSubmit={async (event) => {
 						event.preventDefault();
-						if (create.isPending || !name.trim() || !branchId) return;
+						if (create.isPending || !name.trim()) return;
 						setFeedback(null);
 						try {
-							const result = await create.mutateAsync({
-								code: code.trim() || undefined,
-								name: name.trim(),
-								branchId,
-							});
-							setVisibleCodes((current) =>
-								new Set(current).add(result.terminal.id),
-							);
-							setCode('');
+							const result = await create.mutateAsync({ name: name.trim() });
 							setName('');
+							revealActivation(result);
 							await refresh();
 							setFeedback({
 								kind: 'success',
-								message: m.terminal_created({ code: result.terminal.code }),
+								message: `Terminal ${result.code} created for ${result.branch.name}.`,
 							});
 						} catch (cause) {
 							setFeedback({ kind: 'error', message: errorMessage(cause) });
 						}
 					}}
-					className="grid gap-4 p-5 md:grid-cols-3"
+					className="flex flex-col gap-4 p-5 sm:flex-row sm:items-end"
 				>
-					{/* Terminal-code customization is temporarily hidden.
-					<label className="text-sm font-semibold">
-						{m.terminal_code()}{' '}
-						<span className="font-normal text-muted">({m.optional()})</span>
-						<input
-							value={code}
-							onChange={(event) => setCode(event.target.value)}
-							maxLength={20}
-							className="ui-control mt-2"
-							placeholder="T1"
-						/>
-					</label>
-					*/}
-					<label className="text-sm font-semibold">
+					<label className="min-w-0 flex-1 text-sm font-semibold">
 						{m.terminal_name()}
 						<input
 							value={name}
@@ -147,32 +198,14 @@ function PosDevicesPage() {
 							placeholder="Front Counter"
 						/>
 					</label>
-					<label className="text-sm font-semibold">
-						{m.branch()}
-						<select
-							value={branchId}
-							onChange={(event) => setBranchId(event.target.value)}
-							className="ui-control mt-2"
-						>
-							{dashboard.branches.map((branch) => (
-								<option key={branch.id} value={branch.id}>
-									{branch.name}
-								</option>
-							))}
-						</select>
-					</label>
-					<p className="text-xs text-muted md:col-span-3">
-						{m.terminal_code_generated()}
-					</p>
-					<div className="md:col-span-3">
-						<Button
-							type="submit"
-							variant="primary"
-							disabled={create.isPending || !name.trim() || !branchId}
-						>
-							<Plus size={16} /> {m.create_terminal()}
-						</Button>
-					</div>
+					<Button
+						type="submit"
+						variant="primary"
+						disabled={create.isPending || !name.trim()}
+					>
+						<Plus size={16} />{' '}
+						{create.isPending ? 'Creating…' : 'Create terminal'}
+					</Button>
 				</form>
 			</Card>
 
@@ -186,8 +219,19 @@ function PosDevicesPage() {
 				) : (
 					query.data.map((terminal) => {
 						const registration = terminal.deviceRegistration;
-						const codeVisible = visibleCodes.has(terminal.id);
 						const isEditing = editingTerminalId === terminal.id;
+						const activationExpired =
+							!terminal.activationCodeUsedAt &&
+							terminal.activationCodeExpiresAt <= new Date();
+						const status = registration?.active
+							? m.device_registered()
+							: !terminal.enabled
+								? 'Terminal disabled'
+								: !terminal.activationCodeUsedAt
+									? activationExpired
+										? 'Activation code expired'
+										: 'Awaiting activation on a POS device'
+									: m.registration_revoked_status();
 						return (
 							<Card key={terminal.id}>
 								<div className="flex flex-col gap-4 p-5 lg:flex-row lg:items-start">
@@ -196,20 +240,7 @@ function PosDevicesPage() {
 									</span>
 									<div className="min-w-0 flex-1">
 										{isEditing ? (
-											<div className="grid gap-3 sm:grid-cols-2">
-												{/* Terminal-code editing is temporarily hidden.
-											<label className="text-xs font-semibold">
-												{m.terminal_code()}
-												<input
-													value={editCode}
-													onChange={(event) =>
-														setEditCode(event.target.value)
-													}
-													maxLength={20}
-													className="ui-control mt-1"
-												/>
-											</label>
-											*/}
+											<div>
 												<label className="text-xs font-semibold">
 													{m.terminal_name()}
 													<input
@@ -231,14 +262,10 @@ function PosDevicesPage() {
 											</div>
 										)}
 										<p className="mt-1 text-xs font-semibold text-muted">
-											{terminal.branchName} ·{' '}
-											{registration?.active
-												? m.device_registered()
-												: terminal.activationCodeAvailable
-													? m.awaiting_activation()
-													: registration
-														? m.registration_revoked_status()
-														: m.activation_code_expired()}
+											{terminal.branchName} · {status}
+										</p>
+										<p className="mt-1 text-xs text-muted">
+											Created on {terminal.createdAt.toLocaleString()}
 										</p>
 										{terminal.activeOrderCount > 0 && (
 											<p className="mt-1 text-xs font-semibold text-accent">
@@ -247,70 +274,6 @@ function PosDevicesPage() {
 												})}
 											</p>
 										)}
-										<div className="mt-4 rounded-ui border border-ui-border bg-surface-muted p-3">
-											<div className="flex flex-wrap items-center justify-between gap-3">
-												<div>
-													<p className="text-xs font-bold uppercase tracking-wide text-muted">
-														{m.activation_code()}
-													</p>
-													<code className="mt-1 block font-mono text-base font-bold tracking-widest">
-														{codeVisible
-															? (terminal.activationCode ??
-																m.activation_code_unavailable())
-															: '••••••••••••'}
-													</code>
-												</div>
-												<div className="flex gap-2">
-													<Button
-														type="button"
-														size="small"
-														variant="ghost"
-														disabled={!terminal.activationCode}
-														aria-label={
-															codeVisible
-																? m.hide_activation_code()
-																: m.show_activation_code()
-														}
-														onClick={() =>
-															setVisibleCodes((current) => {
-																const next = new Set(current);
-																if (next.has(terminal.id))
-																	next.delete(terminal.id);
-																else next.add(terminal.id);
-																return next;
-															})
-														}
-													>
-														{codeVisible ? (
-															<EyeOff size={15} />
-														) : (
-															<Eye size={15} />
-														)}
-													</Button>
-													<Button
-														type="button"
-														size="small"
-														disabled={!terminal.activationCode}
-														onClick={() =>
-															void navigator.clipboard.writeText(
-																terminal.activationCode ?? '',
-															)
-														}
-													>
-														<Copy size={15} /> {m.copy_activation_code()}
-													</Button>
-												</div>
-											</div>
-											<p className="mt-2 text-xs text-muted">
-												{terminal.activationCodeUsedAt
-													? m.activation_code_used_on({
-															date: terminal.activationCodeUsedAt.toLocaleString(),
-														})
-													: m.activation_code_unused({
-															date: terminal.activationCodeExpiresAt.toLocaleString(),
-														})}
-											</p>
-										</div>
 										{registration && (
 											<div className="mt-3 grid gap-2 rounded-ui border border-ui-border p-3 text-xs sm:grid-cols-2">
 												<p>
@@ -367,17 +330,12 @@ function PosDevicesPage() {
 												<Button
 													size="small"
 													variant="primary"
-													disabled={
-														update.isPending ||
-														!editCode.trim() ||
-														!editName.trim()
-													}
+													disabled={update.isPending || !editName.trim()}
 													onClick={async () => {
 														setFeedback(null);
 														try {
 															await update.mutateAsync({
 																terminalId: terminal.id,
-																code: editCode.trim(),
 																name: editName.trim(),
 															});
 															await refresh();
@@ -409,7 +367,6 @@ function PosDevicesPage() {
 												size="small"
 												onClick={() => {
 													setEditingTerminalId(terminal.id);
-													setEditCode(terminal.code);
 													setEditName(terminal.name);
 												}}
 											>
@@ -431,32 +388,6 @@ function PosDevicesPage() {
 												)
 											}
 										/>
-										<Button
-											size="small"
-											disabled={regenerate.isPending}
-											onClick={async () => {
-												if (
-													!window.confirm(m.replace_activation_code_confirm())
-												)
-													return;
-												try {
-													await regenerate.mutateAsync({
-														terminalId: terminal.id,
-													});
-													setVisibleCodes((current) =>
-														new Set(current).add(terminal.id),
-													);
-													await refresh();
-												} catch (cause) {
-													setFeedback({
-														kind: 'error',
-														message: errorMessage(cause),
-													});
-												}
-											}}
-										>
-											<RefreshCw size={15} /> {m.replacement_code()}
-										</Button>
 										{registration?.active && (
 											<Button
 												size="small"
@@ -472,6 +403,33 @@ function PosDevicesPage() {
 												}
 											>
 												<ShieldOff size={15} /> {m.revoke()}
+											</Button>
+										)}
+										{terminal.enabled && !registration?.active && (
+											<Button
+												size="small"
+												disabled={rotate.isPending}
+												onClick={async () => {
+													setFeedback(null);
+													try {
+														const result = await rotate.mutateAsync({
+															terminalId: terminal.id,
+														});
+														revealActivation(result);
+														await refresh();
+														setFeedback({
+															kind: 'success',
+															message: `New activation code issued for ${result.name}.`,
+														});
+													} catch (cause) {
+														setFeedback({
+															kind: 'error',
+															message: errorMessage(cause),
+														});
+													}
+												}}
+											>
+												Issue new activation code
 											</Button>
 										)}
 										{terminal.activeOrderCount === 0 && (

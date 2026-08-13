@@ -51,9 +51,7 @@ export const Route = createFileRoute('/dashboard')({
 	beforeLoad: async () => {
 		const sessionUser = await getSessionUser();
 		if (!sessionUser) throw redirect({ to: '/login' });
-		if (sessionUser.posLocked) throw redirect({ to: '/pos' });
 		const dashboard = await getDashboard();
-		if (dashboard.role === 'cashier') throw redirect({ to: '/pos' });
 		if (dashboard.restaurant && !dashboard.branches.length)
 			throw redirect({ to: '/select-branch' });
 		return { dashboard };

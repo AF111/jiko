@@ -1,8 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { PosWorkspace, requirePosRouteAccess } from './pos';
+import { PosWorkspace } from './pos';
 
 export const Route = createFileRoute('/pos/$sessionId')({
-	beforeLoad: requirePosRouteAccess,
 	component: PosSessionPage,
 });
 

@@ -23,7 +23,6 @@ export const Route = createFileRoute('/select-branch')({
 	beforeLoad: async () => {
 		const sessionUser = await getSessionUser();
 		if (!sessionUser) throw redirect({ to: '/login' });
-		if (sessionUser.posLocked) throw redirect({ to: '/pos' });
 	},
 	loader: async () => {
 		const dashboard = await getDashboard();

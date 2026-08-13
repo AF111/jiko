@@ -733,6 +733,9 @@ export const posRegisterSessions = sqliteTable(
 		closedById: text('closed_by_id').references(() => users.id, {
 			onDelete: 'restrict',
 		}),
+		terminalId: text('terminal_id').references(() => posTerminals.id, {
+			onDelete: 'set null',
+		}),
 		openingFloat: integer('opening_float').notNull().default(0),
 		cashCountingEnabled: integer('cash_counting_enabled', {
 			mode: 'boolean',
@@ -753,6 +756,7 @@ export const posRegisterSessions = sqliteTable(
 	(table) => [
 		index('pos_register_sessions_branch_idx').on(table.restaurantId),
 		index('pos_register_sessions_opened_by_idx').on(table.openedById),
+		index('pos_register_sessions_terminal_idx').on(table.terminalId),
 		uniqueIndex('pos_register_sessions_unique_open_cashier')
 			.on(table.restaurantId, table.openedById)
 			.where(sql`${table.status} = 'open'`),
@@ -851,18 +855,80 @@ export const posDeviceRegistrations = sqliteTable(
 	],
 );
 
-export const posDeviceActivationAttempts = sqliteTable(
-	'pos_device_activation_attempts',
+/** Failed device activation attempts are keyed by a secret hash of IP + org code. */
+export const posTerminalActivationAttempts = sqliteTable(
+	'pos_terminal_activation_attempts',
 	{
-		id: primaryKey(),
-		ipHash: text('ip_hash').notNull(),
-		attemptedAt: integer('attempted_at', { mode: 'timestamp_ms' }).notNull(),
+		attemptKey: text('attempt_key').primaryKey(),
+		failureCount: integer('failure_count').notNull().default(0),
+		windowStartedAt: integer('window_started_at', {
+			mode: 'timestamp_ms',
+		}).notNull(),
+		lastFailedAt: integer('last_failed_at', {
+			mode: 'timestamp_ms',
+		}).notNull(),
+		blockedUntil: integer('blocked_until', { mode: 'timestamp_ms' }),
 	},
 	(table) => [
-		index('pos_device_activation_attempts_ip_time_idx').on(
-			table.ipHash,
-			table.attemptedAt,
+		index('pos_terminal_activation_attempts_blocked_idx').on(
+			table.blockedUntil,
 		),
+	],
+);
+
+/** A cashier identity is intentionally independent from both user and terminal cookies. */
+export const posCashierSessions = sqliteTable(
+	'pos_cashier_sessions',
+	{
+		id: primaryKey(),
+		terminalId: text('terminal_id')
+			.notNull()
+			.references(() => posTerminals.id, { onDelete: 'cascade' }),
+		restaurantId: text('restaurant_id')
+			.notNull()
+			.references(() => restaurants.id, { onDelete: 'cascade' }),
+		cashierId: text('cashier_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		registerSessionId: text('register_session_id').references(
+			() => posRegisterSessions.id,
+			{ onDelete: 'set null' },
+		),
+		tokenHash: text('token_hash').notNull(),
+		createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+		lastSeenAt: integer('last_seen_at', { mode: 'timestamp_ms' }).notNull(),
+		expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
+		revokedAt: integer('revoked_at', { mode: 'timestamp_ms' }),
+	},
+	(table) => [
+		uniqueIndex('pos_cashier_sessions_token_hash_unique').on(table.tokenHash),
+		uniqueIndex('pos_cashier_sessions_terminal_active_unique')
+			.on(table.terminalId)
+			.where(sql`${table.revokedAt} is null`),
+		index('pos_cashier_sessions_terminal_idx').on(table.terminalId),
+		index('pos_cashier_sessions_cashier_idx').on(table.cashierId),
+		index('pos_cashier_sessions_expiry_idx').on(table.expiresAt),
+	],
+);
+
+/** Failed terminal PIN attempts are retained only long enough to throttle brute force. */
+export const posCashierLoginAttempts = sqliteTable(
+	'pos_cashier_login_attempts',
+	{
+		terminalId: text('terminal_id')
+			.primaryKey()
+			.references(() => posTerminals.id, { onDelete: 'cascade' }),
+		failureCount: integer('failure_count').notNull().default(0),
+		windowStartedAt: integer('window_started_at', {
+			mode: 'timestamp_ms',
+		}).notNull(),
+		lastFailedAt: integer('last_failed_at', {
+			mode: 'timestamp_ms',
+		}).notNull(),
+		blockedUntil: integer('blocked_until', { mode: 'timestamp_ms' }),
+	},
+	(table) => [
+		index('pos_cashier_login_attempts_blocked_idx').on(table.blockedUntil),
 	],
 );
 

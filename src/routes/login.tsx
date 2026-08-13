@@ -18,11 +18,7 @@ import { m } from '#/paraglide/messages';
 export const Route = createFileRoute('/login')({
 	beforeLoad: async () => {
 		const sessionUser = await getSessionUser();
-		if (sessionUser) {
-			throw redirect({
-				to: sessionUser.posLocked ? '/pos' : '/select-branch',
-			});
-		}
+		if (sessionUser) throw redirect({ to: '/select-branch' });
 	},
 	loader: () => getTurnstileConfig(),
 	pendingMs: 0,

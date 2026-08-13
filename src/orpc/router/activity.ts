@@ -27,10 +27,7 @@ import { requireWorkspace } from '#/orpc/workspace';
 import { procedure } from '../server';
 
 function notificationWorkspace(headers: Headers) {
-	return requireWorkspace(headers, {
-		allowPosLocked: true,
-		usePosActor: true,
-	});
+	return requireWorkspace(headers);
 }
 
 function assertActivityAccess(

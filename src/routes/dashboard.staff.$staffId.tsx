@@ -69,7 +69,7 @@ function EditStaffPage() {
 			<AccessForm
 				key={member.id}
 				name={member.name}
-				pin={member.posPin ?? ''}
+				pin=""
 				role={member.role}
 				allBranches={member.allBranches}
 				branchIds={member.branchIds}

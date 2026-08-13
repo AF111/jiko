@@ -58,11 +58,6 @@ const publicBranch = (
 async function requireUser() {
 	const session = await auth.api.getSession({ headers: getRequest().headers });
 	if (!session?.user) throw new Error('Unauthorized');
-	if (session.session.posLocked) {
-		throw new Error(
-			'This session is locked to the POS. Sign in again to restore backoffice access.',
-		);
-	}
 	return session.user;
 }
 
@@ -73,12 +68,7 @@ export const getSessionUser = createServerFn({ method: 'GET' }).handler(
 		const session = await auth.api.getSession({
 			headers: getRequest().headers,
 		});
-		return session
-			? {
-					...session.user,
-					posLocked: Boolean(session.session.posLocked),
-				}
-			: null;
+		return session ? session.user : null;
 	},
 );
 

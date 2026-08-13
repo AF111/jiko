@@ -15,8 +15,6 @@ import {
 	type StaffRole,
 } from '#/lib/business-rules';
 
-export const POS_SESSION_LOCKED_MESSAGE =
-	'This session is locked to the POS. Sign in again to restore backoffice access.';
 export const NO_BRANCH_ACCESS_MESSAGE =
 	'No location access has been assigned to this user';
 
@@ -31,10 +29,6 @@ export async function getAuthenticatedSession(headers: Headers) {
 
 export async function requireUser(headers: Headers) {
 	const session = await getAuthenticatedSession(headers);
-	if (session.session.posLocked)
-		throw new ORPCError('FORBIDDEN', {
-			message: POS_SESSION_LOCKED_MESSAGE,
-		});
 	return session.user;
 }
 
@@ -89,14 +83,7 @@ async function accessibleBranches(
 	);
 }
 
-export async function requireWorkspace(
-	headers: Headers,
-	options: {
-		allowPosLocked?: boolean;
-		ignorePosActor?: boolean;
-		usePosActor?: boolean;
-	} = {},
-) {
+export async function requireWorkspace(headers: Headers) {
 	const session = await getAuthenticatedSession(headers);
 	const authenticatedUser = session.user;
 	const authenticatedIdentity = await resolveWorkspaceIdentity(
@@ -108,44 +95,9 @@ export async function requireWorkspace(
 			message: 'Create your restaurant first',
 		});
 
-	if (session.session.posLocked && !options.allowPosLocked) {
-		throw new ORPCError('FORBIDDEN', {
-			message: POS_SESSION_LOCKED_MESSAGE,
-		});
-	}
-
-	let user = authenticatedUser;
-	let membership = authenticatedIdentity.membership;
-	let role = authenticatedIdentity.role;
-	let posOperatorAuthenticated = false;
-	if (
-		session.session.posActorUserId &&
-		(session.session.posLocked || options.usePosActor) &&
-		!options.ignorePosActor
-	) {
-		const actor = await db.query.users.findFirst({
-			where: eq(users.id, session.session.posActorUserId),
-		});
-		const actorMembership = actor
-			? await db.query.restaurantMembers.findFirst({
-					where: and(
-						eq(restaurantMembers.userId, actor.id),
-						eq(restaurantMembers.restaurantId, business.id),
-					),
-				})
-			: null;
-		const actorOwnsBusiness = actor?.id === business.ownerId;
-		if (actor && (actorMembership || actorOwnsBusiness)) {
-			user = actor;
-			membership = actorMembership ?? undefined;
-			role = 'cashier';
-			posOperatorAuthenticated = true;
-		} else {
-			role = 'cashier';
-		}
-	} else if (session.session.posLocked) {
-		role = 'cashier';
-	}
+	const user = authenticatedUser;
+	const membership = authenticatedIdentity.membership;
+	const role = authenticatedIdentity.role;
 
 	const allBranches = (await accessibleBranches(business, membership)).map(
 		(branch) => ({
@@ -184,8 +136,6 @@ export async function requireWorkspace(
 		role,
 		permissions: permissionsForRole(role),
 		session: session.session,
-		posLocked: Boolean(session.session.posLocked),
-		posOperatorAuthenticated,
 	};
 }
 
@@ -193,10 +143,7 @@ export async function requirePermission(
 	headers: Headers,
 	permission: Permission,
 ) {
-	const workspace = await requireWorkspace(headers, {
-		allowPosLocked: permission === 'pos',
-		usePosActor: permission === 'pos',
-	});
+	const workspace = await requireWorkspace(headers);
 	if (!workspace.permissions.includes(permission))
 		throw new ORPCError('FORBIDDEN', {
 			message: 'You do not have permission to perform this action',

@@ -7,6 +7,7 @@ import {
 	desc,
 	eq,
 	exists,
+	gt,
 	inArray,
 	isNotNull,
 	isNull,
@@ -19,10 +20,10 @@ import {
 	sum,
 	type SQL,
 } from 'drizzle-orm';
-import { isValid as isValidUlid, ulid } from 'ulidx';
+import { ulid } from 'ulidx';
 import { z } from 'zod';
 import { db } from '#/db';
-import { sessions, users } from '#/db/auth-schema';
+import { users } from '#/db/auth-schema';
 import {
 	categories,
 	customerBalanceTransactions,
@@ -46,9 +47,11 @@ import {
 	orderPayments,
 	orderRefunds,
 	orders,
+	posCashierLoginAttempts,
+	posTerminalActivationAttempts,
 	paymentIntents,
-	posDeviceActivationAttempts,
 	posDeviceRegistrations,
+	posCashierSessions,
 	posRegisterReconciliations,
 	posRegisterSessions,
 	posTerminals,
@@ -69,6 +72,7 @@ import {
 	orderDateUtc,
 	orderReference,
 	partialRefundState,
+	permissionsForRole,
 	posOrderTotals,
 	type RegisterMovement,
 	registerReconciliation,
@@ -102,10 +106,6 @@ import {
 	verifyDisplayPassword,
 } from '#/lib/display-token';
 import {
-	decryptTerminalActivationCode,
-	encryptTerminalActivationCode,
-} from '#/lib/terminal-activation-code';
-import {
 	nextTerminalCode,
 	parseTerminalDeviceInfo,
 } from '#/lib/terminal-device-info';
@@ -113,7 +113,7 @@ import {
 	createDisplaySession,
 	requireDisplaySession,
 } from '#/lib/display-session.server';
-import { keyedHash, randomNumericCode } from '#/lib/customer-session.server';
+import { keyedHash } from '#/lib/customer-session.server';
 import { guardedInventoryDeduction } from '#/lib/inventory.server';
 import { createNotification } from '#/lib/notifications.server';
 import {
@@ -130,46 +130,47 @@ import {
 	paymentConfigurationsForMethod,
 } from '#/lib/payment-settings.server';
 import {
-	encodePosOfflineValue,
-	isReplicatedPosOrderCreationTimeConflict,
-	isSamePosOfflineOrderBasePayload,
-	isValidPosOfflineOrderTimestamps,
 	isValidTerminalOrderIdentity,
-	posCustomerReplicaDocumentSchema,
-	posOfflineOrderPayloadSchema,
-	posOfflineWorkflowPlan,
-	posOfflineWorkflowStateForOrder,
-	posOfflineWorkflowStateFromPreview,
-	posOrderReplicaDocumentSchema,
-	posReplicationCustomerRowSchema,
-	posReplicationOrderRowSchema,
-	shouldSettleReplicatedPosOrder,
 	terminalOrderReference,
 	terminalOrderSequence,
-	type PosCustomerReplicaDocument,
-	type PosOfflineOrderPayload,
-	type PosOfflineWorkflowState,
-	type PosOrderReplicaDocument,
-} from '#/lib/pos-offline';
+} from '#/lib/terminal-order-reference';
+import { requireBranch, requirePermission } from '#/orpc/workspace';
 import {
-	requireBranch,
-	requirePermission,
-	requireWorkspace,
-} from '#/orpc/workspace';
-import {
-	clearTerminalDeviceCookie,
 	currentTerminalDeviceRegistration,
 	issueTerminalDeviceRegistration,
 	requireTerminalDeviceRegistration,
 	setTerminalDeviceCookie,
 } from '#/lib/terminal-device.server';
+import {
+	createTerminalActivationCode,
+	isTerminalActivationCode,
+	normalizeTerminalActivationCode,
+} from '#/lib/terminal-activation-code-format';
+import {
+	isOrganizationId,
+	normalizeOrganizationId,
+	organizationCodeMatchesRestaurant,
+	shortOrganizationId,
+} from '#/lib/terminal-organization-id';
+import {
+	currentCashierSession,
+	issueCashierSession,
+	revokeCurrentCashierSession,
+} from '#/lib/pos-cashier-session.server';
+import { verifyPosPin } from '#/lib/pos-pin.server';
+import {
+	cashierLoginIsBlocked,
+	nextCashierLoginFailure,
+} from '#/lib/pos-cashier-login-policy';
+import {
+	nextTerminalActivationFailure,
+	terminalActivationIsBlocked,
+} from '#/lib/terminal-activation-policy';
 
 import { procedure, type ORPCContext } from '../server';
 
 const branchInput = z.object({ branchId: z.string().min(1).optional() });
-const terminalCodeSchema = z.string().trim().min(1).max(20);
 const terminalNameSchema = z.string().trim().min(1).max(80);
-const activationCodeSchema = z.string().trim().min(1).max(128);
 const terminalClientMetadataSchema = z.object({
 	timezone: z.string().trim().max(100).optional(),
 	language: z.string().trim().max(40).optional(),
@@ -178,7 +179,7 @@ const terminalClientMetadataSchema = z.object({
 	pixelRatio: z.number().positive().max(20).optional(),
 	touchPoints: z.number().int().nonnegative().max(100).optional(),
 });
-const ACTIVATION_CODE_MILLISECONDS = 24 * 60 * 60 * 1_000;
+const TERMINAL_ACTIVATION_MS = 24 * 60 * 60 * 1_000;
 const ACTIVE_TERMINAL_ORDER_STATUSES = [
 	'held',
 	'open',
@@ -186,43 +187,6 @@ const ACTIVE_TERMINAL_ORDER_STATUSES = [
 	'completed',
 ] as const;
 
-function activationError(
-	code:
-		| 'INVALID_OR_EXPIRED_ACTIVATION_CODE'
-		| 'ACTIVATION_CODE_ALREADY_USED'
-		| 'TERMINAL_DISABLED'
-		| 'TERMINAL_ALREADY_ASSIGNED',
-	message: string,
-) {
-	return new ORPCError(
-		code === 'TERMINAL_DISABLED' ? 'FORBIDDEN' : 'BAD_REQUEST',
-		{ message, data: { code } },
-	);
-}
-
-async function createTerminalActivationCode() {
-	for (let attempt = 0; attempt < 5; attempt += 1) {
-		const value = randomNumericCode(12);
-		const hash = await keyedHash(value);
-		const existing = await db.query.posTerminals.findFirst({
-			where: eq(posTerminals.activationCodeHash, hash),
-			columns: { id: true },
-		});
-		if (!existing) return { value, hash };
-	}
-	throw new ORPCError('INTERNAL_SERVER_ERROR', {
-		message: 'Unable to generate an activation code',
-	});
-}
-
-function terminalActivationEncryptionSecret() {
-	const secret = env.BETTER_AUTH_SECRET;
-	if (!secret)
-		throw new ORPCError('INTERNAL_SERVER_ERROR', {
-			message: 'Terminal activation codes are not configured',
-		});
-	return secret;
-}
 const sessionInput = branchInput.extend({
 	sessionId: z.string().min(1),
 });
@@ -369,6 +333,7 @@ async function requireOpenRegister(
 	branch: typeof restaurants.$inferSelect,
 	userId: string,
 	sessionId?: string,
+	terminalId?: string,
 ) {
 	const session = await db.query.posRegisterSessions.findFirst({
 		where: and(
@@ -376,6 +341,7 @@ async function requireOpenRegister(
 			eq(posRegisterSessions.openedById, userId),
 			eq(posRegisterSessions.status, 'open'),
 			sessionId ? eq(posRegisterSessions.id, sessionId) : undefined,
+			terminalId ? eq(posRegisterSessions.terminalId, terminalId) : undefined,
 		),
 	});
 	if (!session) throw new Error('Open the cash register before taking orders');
@@ -386,6 +352,7 @@ async function requireClosableRegister(
 	branch: typeof restaurants.$inferSelect,
 	userId: string,
 	sessionId: string,
+	terminalId?: string,
 ) {
 	const session = await db.query.posRegisterSessions.findFirst({
 		where: and(
@@ -393,6 +360,7 @@ async function requireClosableRegister(
 			eq(posRegisterSessions.restaurantId, branch.id),
 			eq(posRegisterSessions.openedById, userId),
 			eq(posRegisterSessions.status, 'open'),
+			terminalId ? eq(posRegisterSessions.terminalId, terminalId) : undefined,
 		),
 	});
 	if (!session)
@@ -402,21 +370,233 @@ async function requireClosableRegister(
 	return session;
 }
 
-async function requirePosOperator(headers: Headers, branchId?: string) {
-	const workspace = await requireBranch(headers, 'pos', branchId);
-	const registration = await requireTerminalDeviceRegistration({ headers });
-	if (
-		registration.terminal.restaurantId !== workspace.business.id ||
-		registration.terminal.branchId !== workspace.branch.id
-	)
-		throw new ORPCError('FORBIDDEN', {
-			message: 'This terminal is not assigned to the selected location',
+async function cashierLoginAttempt(terminalId: string) {
+	return db.query.posCashierLoginAttempts.findFirst({
+		where: eq(posCashierLoginAttempts.terminalId, terminalId),
+	});
+}
+
+function assertCashierLoginAllowed(
+	attempt: Awaited<ReturnType<typeof cashierLoginAttempt>>,
+) {
+	if (cashierLoginIsBlocked(attempt))
+		throw new ORPCError('TOO_MANY_REQUESTS', {
+			message: 'Too many sign-in attempts. Try again in a few minutes.',
 		});
-	if (!workspace.posOperatorAuthenticated)
-		throw new ORPCError('FORBIDDEN', {
-			message: 'Select a staff member and enter their PIN to use the register',
+}
+
+async function recordCashierLoginFailure(
+	terminalId: string,
+	attempt: Awaited<ReturnType<typeof cashierLoginAttempt>>,
+) {
+	const now = new Date();
+	const next = nextCashierLoginFailure(attempt, now);
+	if (attempt) {
+		await db
+			.update(posCashierLoginAttempts)
+			.set({
+				...next,
+			})
+			.where(eq(posCashierLoginAttempts.terminalId, terminalId));
+	} else {
+		await db.insert(posCashierLoginAttempts).values({
+			terminalId,
+			...next,
 		});
-	return { ...workspace, terminalRegistration: registration };
+	}
+}
+
+async function clearCashierLoginFailures(terminalId: string) {
+	await db
+		.delete(posCashierLoginAttempts)
+		.where(eq(posCashierLoginAttempts.terminalId, terminalId));
+}
+
+async function nextTerminalActivationCredential() {
+	for (let attempt = 0; attempt < 8; attempt += 1) {
+		const code = createTerminalActivationCode();
+		const hash = await keyedHash(code);
+		const existing = await db.query.posTerminals.findFirst({
+			where: eq(posTerminals.activationCodeHash, hash),
+			columns: { id: true },
+		});
+		if (!existing) return { code, hash };
+	}
+	throw new ORPCError('INTERNAL_SERVER_ERROR', {
+		message: 'Unable to generate a unique terminal activation code',
+	});
+}
+
+async function terminalActivationAttempt(attemptKey: string) {
+	return db.query.posTerminalActivationAttempts.findFirst({
+		where: eq(posTerminalActivationAttempts.attemptKey, attemptKey),
+	});
+}
+
+function assertTerminalActivationAllowed(
+	attempt: Awaited<ReturnType<typeof terminalActivationAttempt>>,
+) {
+	if (terminalActivationIsBlocked(attempt))
+		throw new ORPCError('TOO_MANY_REQUESTS', {
+			message: 'Too many activation attempts. Try again in 15 minutes.',
+		});
+}
+
+async function recordTerminalActivationFailure(
+	attemptKey: string,
+	attempt: Awaited<ReturnType<typeof terminalActivationAttempt>>,
+) {
+	const next = nextTerminalActivationFailure(attempt);
+	if (attempt) {
+		await db
+			.update(posTerminalActivationAttempts)
+			.set(next)
+			.where(eq(posTerminalActivationAttempts.attemptKey, attemptKey));
+		return;
+	}
+	await db
+		.insert(posTerminalActivationAttempts)
+		.values({ attemptKey, ...next });
+}
+
+async function rejectTerminalActivation(
+	attemptKey: string,
+	attempt: Awaited<ReturnType<typeof terminalActivationAttempt>>,
+): Promise<never> {
+	await recordTerminalActivationFailure(attemptKey, attempt);
+	throw new ORPCError('UNAUTHORIZED', {
+		message: 'The organization code or activation code is invalid or expired.',
+	});
+}
+
+async function requireTerminalScope(
+	context: Pick<ORPCContext, 'headers' | 'responseHeaders'>,
+	branchId?: string,
+) {
+	const registration = await requireTerminalDeviceRegistration(context);
+	if (branchId && branchId !== registration.terminal.branchId)
+		throw new ORPCError('FORBIDDEN', {
+			message: 'This terminal cannot access another restaurant location',
+		});
+	const [business, branch] = await Promise.all([
+		db.query.restaurants.findFirst({
+			where: and(
+				eq(restaurants.id, registration.terminal.restaurantId),
+				isNull(restaurants.parentRestaurantId),
+				isNull(restaurants.disabledAt),
+			),
+		}),
+		db.query.restaurants.findFirst({
+			where: and(
+				eq(restaurants.id, registration.terminal.branchId),
+				or(
+					eq(restaurants.id, registration.terminal.restaurantId),
+					eq(
+						restaurants.parentRestaurantId,
+						registration.terminal.restaurantId,
+					),
+				),
+				isNull(restaurants.disabledAt),
+			),
+		}),
+	]);
+	if (!business || !branch)
+		throw new ORPCError('FORBIDDEN', {
+			message: 'This terminal is no longer assigned to an active restaurant',
+		});
+	return { registration, business, branch };
+}
+
+async function resolveTerminalCashier(
+	business: typeof restaurants.$inferSelect,
+	branch: typeof restaurants.$inferSelect,
+	cashierId: string,
+) {
+	const user = await db.query.users.findFirst({
+		where: eq(users.id, cashierId),
+	});
+	if (!user) return null;
+	const membership = await db.query.restaurantMembers.findFirst({
+		where: and(
+			eq(restaurantMembers.restaurantId, business.id),
+			eq(restaurantMembers.userId, user.id),
+		),
+	});
+	const isOwner = business.ownerId === user.id;
+	if (!membership && !isOwner) return null;
+	if (membership && !membership.allBranches) {
+		const assignments = await db
+			.select({ restaurantId: restaurantMemberBranches.restaurantId })
+			.from(restaurantMemberBranches)
+			.where(eq(restaurantMemberBranches.memberId, membership.id));
+		if (
+			!staffCanAccessBranch(
+				false,
+				assignments.map((assignment) => assignment.restaurantId),
+				branch.id,
+			)
+		)
+			return null;
+	}
+	const role = isOwner ? ('super_admin' as const) : membership?.role;
+	if (!role) return null;
+	const permissions = permissionsForRole(role);
+	if (!permissions.includes('pos')) return null;
+	return { user, membership, role, permissions };
+}
+
+/**
+ * POS authorization is derived from two independent cookies: terminal
+ * registration determines the location and cashier sign-in determines who is
+ * acting. Management-session identity and client-provided branch IDs are never
+ * used as terminal authorization.
+ */
+async function requirePosOperator(context: ORPCContext, branchId?: string) {
+	const { registration, business, branch } = await requireTerminalScope(
+		context,
+		branchId,
+	);
+	const cashierSession = await currentCashierSession(
+		context,
+		registration.terminal.id,
+		business.id,
+	);
+	if (!cashierSession)
+		throw new ORPCError('UNAUTHORIZED', {
+			message: 'Cashier sign-in is required to use this terminal',
+		});
+	const operator = await resolveTerminalCashier(
+		business,
+		branch,
+		cashierSession.cashierId,
+	);
+	if (!operator) {
+		await revokeCurrentCashierSession(
+			context,
+			registration.terminal.id,
+			business.id,
+		);
+		throw new ORPCError('FORBIDDEN', {
+			message: 'This cashier can no longer use this terminal location',
+		});
+	}
+	const { user, membership, role, permissions } = operator;
+	return {
+		user,
+		authenticatedUser: user,
+		membership: membership ?? undefined,
+		business,
+		branch,
+		branches: [branch],
+		allBranches: [branch],
+		primaryBranch: branch,
+		activeBranch: branch,
+		role,
+		permissions,
+		posOperatorAuthenticated: true,
+		terminalRegistration: registration,
+		cashierSession,
+	};
 }
 
 async function sessionMovements(sessionId: string) {
@@ -691,113 +871,6 @@ async function orderBundlesInBatches(
 	for (let offset = 0; offset < orderRows.length; offset += 50)
 		bundles.push(...(await orderBundles(orderRows.slice(offset, offset + 50))));
 	return bundles;
-}
-
-function customerReplicaDocument(
-	customer: typeof customers.$inferSelect,
-	hasOrders: boolean,
-	serverUpdatedAt = Date.now(),
-): PosCustomerReplicaDocument {
-	return {
-		id: customer.id,
-		restaurantId: customer.restaurantId,
-		accountId: customer.accountId,
-		createdByUserId: customer.createdByUserId,
-		name: customer.name,
-		email: customer.email,
-		phone: customer.phone,
-		phoneKey: customer.phoneKey,
-		emailKey: customer.emailKey,
-		notes: customer.notes,
-		orderCount: customer.orderCount,
-		totalSpentInCents: customer.totalSpentInCents,
-		creditBalance: customer.creditBalance,
-		loyaltyPoints: customer.loyaltyPoints,
-		lifetimeLoyaltyPoints: customer.lifetimeLoyaltyPoints,
-		status: customer.status,
-		bannedAt: customer.bannedAt?.getTime() ?? null,
-		bannedByUserId: customer.bannedByUserId,
-		createdAt: customer.createdAt.getTime(),
-		serverUpdatedAt,
-		hasOrders,
-		syncStatus: 'synced',
-	};
-}
-
-async function orderReplicaDocument(
-	order: typeof orders.$inferSelect,
-	terminalCode: string,
-	providedBundle?: Awaited<ReturnType<typeof orderBundle>>,
-): Promise<PosOrderReplicaDocument | null> {
-	const sequence = terminalOrderSequence(
-		order.orderRef,
-		order.orderDate,
-		terminalCode,
-	);
-	if (!order.orderRef || !sequence) return null;
-	const bundle = providedBundle ?? (await orderBundle(order));
-	const payload = posOfflineOrderPayloadSchema.parse({
-		branchId: order.restaurantId,
-		sessionId: order.registerSessionId ?? undefined,
-		action:
-			order.status === 'held'
-				? 'hold'
-				: order.paymentStatus === 'paid'
-					? 'pay'
-					: 'send',
-		type: order.type,
-		alias: order.alias ?? '',
-		customerId: order.customerId,
-		floorId: order.floorId,
-		tableId: order.tableId,
-		notes: order.notes,
-		kitchenNotes: order.kitchenNotes,
-		discountCode: '',
-		payments: bundle.payments.map((payment) => ({
-			method: payment.method,
-			paymentAccountId: payment.paymentAccountId,
-			amount: payment.amount / 100,
-		})),
-		workflowOperations: [],
-		lines: bundle.lines.map((line) => ({
-			itemId: line.itemId,
-			quantity: line.quantity,
-			variantIds: line.modifiers.flatMap((modifier) =>
-				modifier.variantId ? [modifier.variantId] : [],
-			),
-			priceOverride:
-				line.priceOverride === null ? null : line.priceOverride / 100,
-			notes: line.notes,
-		})),
-	});
-	return {
-		id: order.id,
-		branchId: order.restaurantId,
-		terminalCode,
-		orderDate: order.orderDate,
-		sequence,
-		orderRef: order.orderRef,
-		createdAt: order.createdAt.getTime(),
-		updatedAt: order.updatedAt.getTime(),
-		serverUpdatedAt: order.updatedAt.getTime(),
-		syncStatus: 'synced',
-		payload: encodePosOfflineValue(payload),
-		preview: encodePosOfflineValue(bundle),
-	};
-}
-
-function sameReplicatedCustomerState(
-	customer: typeof customers.$inferSelect,
-	document: PosCustomerReplicaDocument,
-) {
-	return (
-		customer.name === document.name &&
-		customer.email === document.email &&
-		customer.phone === document.phone &&
-		customer.notes === document.notes &&
-		customer.status === document.status &&
-		(customer.bannedAt?.getTime() ?? null) === document.bannedAt
-	);
 }
 
 async function kitchenOrderBundle(order: typeof orders.$inferSelect) {
@@ -1393,173 +1466,290 @@ async function recordPayments({
 }
 
 export const deviceRegistration = procedure.handler(async ({ context }) => {
-	const workspace = await requireWorkspace(context.headers, {
-		allowPosLocked: true,
-		ignorePosActor: true,
-	});
-	const registration = await currentTerminalDeviceRegistration(context);
-	if (!registration.registered)
-		return {
-			...registration,
-			business: {
-				id: workspace.business.id,
-				name: workspace.business.name,
-				logoUrl: workspace.business.logoUrl,
-			},
-		};
-	if (registration.terminal.restaurantId !== workspace.business.id) {
-		clearTerminalDeviceCookie(context);
-		return {
-			registered: false as const,
-			reason: 'invalid' as const,
-			business: {
-				id: workspace.business.id,
-				name: workspace.business.name,
-				logoUrl: workspace.business.logoUrl,
-			},
-		};
-	}
-	return registration;
+	return currentTerminalDeviceRegistration(context);
 });
 
-export const activateDeviceRegistration = procedure
+/** Management-only. The one-time activation code is returned exactly once. */
+export const createTerminal = procedure
 	.input(
 		z.object({
-			activationCode: activationCodeSchema,
+			name: terminalNameSchema,
+		}),
+	)
+	.handler(async ({ context, input }) => {
+		const {
+			activeBranch: branch,
+			business,
+			user,
+		} = await requirePermission(context.headers, 'settings');
+		const existingCodes = await db
+			.select({ code: posTerminals.code })
+			.from(posTerminals)
+			.where(eq(posTerminals.restaurantId, business.id));
+		const credential = await nextTerminalActivationCredential();
+		const expiresAt = new Date(Date.now() + TERMINAL_ACTIVATION_MS);
+		const terminal = {
+			id: ulid(),
+			restaurantId: business.id,
+			branchId: branch.id,
+			createdById: user.id,
+			code: nextTerminalCode(existingCodes.map((row) => row.code)),
+			name: input.name,
+			enabled: true,
+			activationCodeHash: credential.hash,
+			activationCodeCiphertext: null,
+			activationCodeExpiresAt: expiresAt,
+			activationCodeUsedAt: null,
+		};
+		try {
+			await db.insert(posTerminals).values(terminal);
+		} catch {
+			throw new ORPCError('CONFLICT', {
+				message: 'Another terminal was created at the same time. Try again.',
+			});
+		}
+		await writeAuditLogBestEffort({
+			restaurantId: business.id,
+			branchId: branch.id,
+			actorUserId: user.id,
+			actorType: 'staff',
+			action: 'pos_terminal.created',
+			entityType: 'pos_terminal',
+			entityId: terminal.id,
+			metadata: { activationExpiresAt: expiresAt.toISOString() },
+			headers: context.headers,
+		});
+		return {
+			id: terminal.id,
+			code: terminal.code,
+			name: terminal.name,
+			branch: { id: branch.id, name: branch.name },
+			organizationCode: shortOrganizationId(business.id),
+			activationCode: credential.code,
+			expiresAt,
+		};
+	});
+
+/** Management-only. Revokes old device/cashier credentials and issues a fresh code. */
+export const rotateTerminalActivation = procedure
+	.input(z.object({ terminalId: z.string().min(1) }))
+	.handler(async ({ context, input }) => {
+		const workspace = await requirePermission(context.headers, 'settings');
+		const terminal = await db.query.posTerminals.findFirst({
+			where: and(
+				eq(posTerminals.id, input.terminalId),
+				eq(posTerminals.restaurantId, workspace.business.id),
+				inArray(
+					posTerminals.branchId,
+					workspace.branches.map((branch) => branch.id),
+				),
+				eq(posTerminals.enabled, true),
+				isNull(posTerminals.deletedAt),
+			),
+		});
+		if (!terminal)
+			throw new ORPCError('NOT_FOUND', {
+				message: 'Active terminal not found',
+			});
+		const branch = workspace.branches.find(
+			(candidate) => candidate.id === terminal.branchId,
+		);
+		if (!branch)
+			throw new ORPCError('FORBIDDEN', {
+				message: 'You cannot manage this terminal location',
+			});
+		const credential = await nextTerminalActivationCredential();
+		const expiresAt = new Date(Date.now() + TERMINAL_ACTIVATION_MS);
+		const revokedAt = new Date();
+		await db.batch([
+			db
+				.update(posTerminals)
+				.set({
+					activationCodeHash: credential.hash,
+					activationCodeCiphertext: null,
+					activationCodeExpiresAt: expiresAt,
+					activationCodeUsedAt: null,
+				})
+				.where(eq(posTerminals.id, terminal.id)),
+			db
+				.update(posDeviceRegistrations)
+				.set({ revokedAt })
+				.where(
+					and(
+						eq(posDeviceRegistrations.terminalId, terminal.id),
+						isNull(posDeviceRegistrations.revokedAt),
+					),
+				),
+			db
+				.update(posCashierSessions)
+				.set({ revokedAt })
+				.where(
+					and(
+						eq(posCashierSessions.terminalId, terminal.id),
+						isNull(posCashierSessions.revokedAt),
+					),
+				),
+		]);
+		await writeAuditLogBestEffort({
+			restaurantId: workspace.business.id,
+			branchId: terminal.branchId,
+			actorUserId: workspace.user.id,
+			actorType: 'staff',
+			action: 'pos_terminal.activation_rotated',
+			entityType: 'pos_terminal',
+			entityId: terminal.id,
+			metadata: { activationExpiresAt: expiresAt.toISOString() },
+			headers: context.headers,
+		});
+		return {
+			id: terminal.id,
+			code: terminal.code,
+			name: terminal.name,
+			branch: { id: branch.id, name: branch.name },
+			organizationCode: shortOrganizationId(workspace.business.id),
+			activationCode: credential.code,
+			expiresAt,
+		};
+	});
+
+/** Anonymous only in identity: authorization comes from the one-time code. */
+export const activateTerminal = procedure
+	.input(
+		z.object({
+			organizationCode: z
+				.string()
+				.transform(normalizeOrganizationId)
+				.refine(isOrganizationId, {
+					message: 'Enter the six-character organization code',
+				}),
+			activationCode: z
+				.string()
+				.trim()
+				.transform(normalizeTerminalActivationCode)
+				.refine(isTerminalActivationCode, {
+					message: 'Enter the eight-character terminal activation code',
+				}),
 			device: terminalClientMetadataSchema.default({}),
 		}),
 	)
 	.handler(async ({ context, input }) => {
-		const workspace = await requireWorkspace(context.headers, {
-			allowPosLocked: true,
-			ignorePosActor: true,
-		});
-		const ipHash = await keyedHash(displayRequestIp(context.headers));
-		const cutoff = new Date(Date.now() - 15 * 60 * 1_000);
-		await db
-			.delete(posDeviceActivationAttempts)
-			.where(lt(posDeviceActivationAttempts.attemptedAt, cutoff));
-		const recent = await db
-			.select({ value: count() })
-			.from(posDeviceActivationAttempts)
-			.where(eq(posDeviceActivationAttempts.ipHash, ipHash));
-		if ((recent[0]?.value ?? 0) >= 10)
-			throw new ORPCError('TOO_MANY_REQUESTS', {
-				message: 'Too many attempts. Try again in 15 minutes',
+		context.responseHeaders?.set(
+			'Cache-Control',
+			'private, no-store, max-age=0',
+		);
+		const currentRegistration =
+			await currentTerminalDeviceRegistration(context);
+		if (currentRegistration.registered)
+			throw new ORPCError('CONFLICT', {
+				message: 'This browser is already activated as a POS terminal.',
 			});
-
-		const activationCodeHash = await keyedHash(input.activationCode);
+		const clientIp = displayRequestIp(context.headers);
+		const attemptKey = await keyedHash(
+			`pos-terminal-activation:${clientIp}:${input.organizationCode}`,
+		);
+		const attempt = await terminalActivationAttempt(attemptKey);
+		assertTerminalActivationAllowed(attempt);
+		const codeHash = await keyedHash(input.activationCode);
 		const terminal = await db.query.posTerminals.findFirst({
-			where: eq(posTerminals.activationCodeHash, activationCodeHash),
+			where: and(
+				eq(posTerminals.activationCodeHash, codeHash),
+				eq(posTerminals.enabled, true),
+				isNull(posTerminals.deletedAt),
+				isNull(posTerminals.activationCodeUsedAt),
+			),
 		});
 		if (
 			!terminal ||
-			terminal.deletedAt ||
-			terminal.restaurantId !== workspace.business.id
-		) {
-			await db.insert(posDeviceActivationAttempts).values({
-				id: ulid(),
-				ipHash,
-				attemptedAt: new Date(),
-			});
-			throw activationError(
-				'INVALID_OR_EXPIRED_ACTIVATION_CODE',
-				'Invalid or expired activation code.',
-			);
-		}
-		if (
-			!terminal.enabled ||
-			!workspace.branches.some((branch) => branch.id === terminal.branchId)
+			terminal.activationCodeExpiresAt <= new Date() ||
+			!organizationCodeMatchesRestaurant(
+				terminal.restaurantId,
+				input.organizationCode,
+			)
 		)
-			throw activationError(
-				'TERMINAL_DISABLED',
-				'This terminal is disabled. Ask an administrator for help.',
-			);
-		if (terminal.activationCodeUsedAt)
-			throw activationError(
-				'ACTIVATION_CODE_ALREADY_USED',
-				'This activation code has already been used.',
-			);
-		if (terminal.activationCodeExpiresAt <= new Date())
-			throw activationError(
-				'INVALID_OR_EXPIRED_ACTIVATION_CODE',
-				'Invalid or expired activation code.',
-			);
-		const existing = await db.query.posDeviceRegistrations.findFirst({
-			where: and(
-				eq(posDeviceRegistrations.terminalId, terminal.id),
-				isNull(posDeviceRegistrations.revokedAt),
-			),
-		});
-		if (existing)
-			throw activationError(
-				'TERMINAL_ALREADY_ASSIGNED',
-				'This terminal is already registered to another device. Ask an administrator to generate a replacement activation code.',
-			);
-
+			return rejectTerminalActivation(attemptKey, attempt);
+		const [business, branch, existingRegistration] = await Promise.all([
+			db.query.restaurants.findFirst({
+				where: and(
+					eq(restaurants.id, terminal.restaurantId),
+					isNull(restaurants.parentRestaurantId),
+					isNull(restaurants.disabledAt),
+				),
+			}),
+			db.query.restaurants.findFirst({
+				where: and(
+					eq(restaurants.id, terminal.branchId),
+					or(
+						eq(restaurants.id, terminal.restaurantId),
+						eq(restaurants.parentRestaurantId, terminal.restaurantId),
+					),
+					isNull(restaurants.disabledAt),
+				),
+			}),
+			db.query.posDeviceRegistrations.findFirst({
+				where: and(
+					eq(posDeviceRegistrations.terminalId, terminal.id),
+					isNull(posDeviceRegistrations.revokedAt),
+				),
+				columns: { id: true },
+			}),
+		]);
+		if (!business || !branch || existingRegistration)
+			return rejectTerminalActivation(attemptKey, attempt);
+		const claimedAt = new Date();
+		const claimed = await db
+			.update(posTerminals)
+			.set({
+				activationCodeUsedAt: claimedAt,
+				activationCodeCiphertext: null,
+			})
+			.where(
+				and(
+					eq(posTerminals.id, terminal.id),
+					eq(posTerminals.activationCodeHash, codeHash),
+					eq(posTerminals.enabled, true),
+					isNull(posTerminals.deletedAt),
+					isNull(posTerminals.activationCodeUsedAt),
+					gt(posTerminals.activationCodeExpiresAt, claimedAt),
+				),
+			)
+			.returning({ id: posTerminals.id });
+		if (!claimed[0]) return rejectTerminalActivation(attemptKey, attempt);
 		const device = parseTerminalDeviceInfo(
 			context.headers.get('user-agent') ?? '',
 			input.device,
 		);
-		const { registration, token } = await issueTerminalDeviceRegistration(
+		const issued = await issueTerminalDeviceRegistration(
 			terminal.id,
 			device,
-			ipHash,
+			await keyedHash(clientIp),
 		);
-		const usedAt = new Date();
 		try {
-			await db.batch([
-				db
-					.update(posTerminals)
-					.set({ activationCodeUsedAt: usedAt })
-					.where(
-						and(
-							eq(posTerminals.id, terminal.id),
-							eq(posTerminals.activationCodeHash, activationCodeHash),
-							isNull(posTerminals.activationCodeUsedAt),
-						),
-					),
-				db.insert(posDeviceRegistrations).values(registration),
-				db
-					.delete(posDeviceActivationAttempts)
-					.where(eq(posDeviceActivationAttempts.ipHash, ipHash)),
-			]);
+			await db.insert(posDeviceRegistrations).values(issued.registration);
 		} catch {
-			const latest = await db.query.posTerminals.findFirst({
-				where: eq(posTerminals.id, terminal.id),
-			});
-			if (latest?.activationCodeUsedAt)
-				throw activationError(
-					'ACTIVATION_CODE_ALREADY_USED',
-					'This activation code has already been used.',
-				);
-			throw new ORPCError('INTERNAL_SERVER_ERROR', {
-				message: 'Unable to activate this terminal. Try again.',
+			throw new ORPCError('CONFLICT', {
+				message:
+					'This terminal was activated elsewhere. Ask an administrator for a new code.',
 			});
 		}
-		setTerminalDeviceCookie(context, token);
+		await db
+			.delete(posTerminalActivationAttempts)
+			.where(eq(posTerminalActivationAttempts.attemptKey, attemptKey));
+		setTerminalDeviceCookie(context, issued.token);
 		await writeAuditLogBestEffort({
-			restaurantId: workspace.business.id,
-			branchId: terminal.branchId,
-			actorUserId: workspace.authenticatedUser.id,
-			actorType: 'staff',
+			restaurantId: terminal.restaurantId,
+			branchId: branch.id,
+			actorType: 'api',
 			action: 'pos_terminal.activated',
 			entityType: 'pos_terminal',
 			entityId: terminal.id,
-			metadata: {
-				deviceType: device.deviceType,
-				platform: device.platform,
-				browser: device.browser,
-			},
+			metadata: { deviceType: device.deviceType },
 			headers: context.headers,
 		});
 		return {
-			registered: true as const,
-			terminal: {
-				id: terminal.id,
-				code: terminal.code,
-				name: terminal.name,
-			},
+			activated: true as const,
+			terminal: { id: terminal.id, code: terminal.code, name: terminal.name },
+			organization: { name: business.name },
+			branch: { id: branch.id, name: branch.name },
 		};
 	});
 
@@ -1571,6 +1761,10 @@ export const listTerminals = procedure.handler(async ({ context }) => {
 		.where(
 			and(
 				eq(posTerminals.restaurantId, workspace.business.id),
+				inArray(
+					posTerminals.branchId,
+					workspace.branches.map((branch) => branch.id),
+				),
 				isNull(posTerminals.deletedAt),
 			),
 		)
@@ -1610,32 +1804,18 @@ export const listTerminals = procedure.handler(async ({ context }) => {
 			const registration = registrations.find(
 				(candidate) => candidate.terminalId === terminal.id,
 			);
-			let activationCode: string | null = null;
-			if (terminal.activationCodeCiphertext) {
-				try {
-					activationCode = await decryptTerminalActivationCode(
-						terminal.activationCodeCiphertext,
-						terminalActivationEncryptionSecret(),
-					);
-				} catch {
-					activationCode = null;
-				}
-			}
 			return {
 				id: terminal.id,
 				code: terminal.code,
 				name: terminal.name,
 				branchId: terminal.branchId,
+				createdAt: terminal.createdAt,
+				activationCodeExpiresAt: terminal.activationCodeExpiresAt,
+				activationCodeUsedAt: terminal.activationCodeUsedAt,
 				branchName:
 					workspace.branches.find((branch) => branch.id === terminal.branchId)
 						?.name ?? 'Unavailable location',
 				enabled: terminal.enabled,
-				activationCode,
-				activationCodeAvailable:
-					!terminal.activationCodeUsedAt &&
-					terminal.activationCodeExpiresAt > new Date(),
-				activationCodeExpiresAt: terminal.activationCodeExpiresAt,
-				activationCodeUsedAt: terminal.activationCodeUsedAt,
 				activeOrderCount:
 					activeOrderCounts.find((row) => row.terminalId === terminal.id)
 						?.value ?? 0,
@@ -1660,133 +1840,6 @@ export const listTerminals = procedure.handler(async ({ context }) => {
 	);
 });
 
-export const createTerminal = procedure
-	.input(
-		z.object({
-			branchId: z.string().min(1),
-			code: terminalCodeSchema.optional(),
-			name: terminalNameSchema,
-		}),
-	)
-	.handler(async ({ context, input }) => {
-		const { branch, business, user } = await requireBranch(
-			context.headers,
-			'settings',
-			input.branchId,
-		);
-		const activationCode = await createTerminalActivationCode();
-		const activationCodeExpiresAt = new Date(
-			Date.now() + ACTIVATION_CODE_MILLISECONDS,
-		);
-		const activationCodeCiphertext = await encryptTerminalActivationCode(
-			activationCode.value,
-			terminalActivationEncryptionSecret(),
-		);
-		// Custom terminal codes are temporarily disabled. Keep accepting the field
-		// for client compatibility, but always allocate the next automatic code.
-		void input.code;
-		let terminal:
-			| {
-					id: string;
-					code: string;
-					name: string;
-					activationCodeExpiresAt: Date;
-			  }
-			| undefined;
-		for (let attempt = 0; attempt < 5 && !terminal; attempt += 1) {
-			const existingCodes = await db
-				.select({ code: posTerminals.code })
-				.from(posTerminals)
-				.where(eq(posTerminals.restaurantId, business.id));
-			const candidate = {
-				id: ulid(),
-				restaurantId: business.id,
-				branchId: branch.id,
-				createdById: user.id,
-				code: nextTerminalCode(existingCodes.map((row) => row.code)),
-				name: input.name,
-				activationCodeHash: activationCode.hash,
-				activationCodeCiphertext,
-				activationCodeExpiresAt,
-			};
-			try {
-				await db.insert(posTerminals).values(candidate);
-				terminal = candidate;
-			} catch {
-				// Another request may have allocated the same next code. Re-read and retry.
-			}
-		}
-		if (!terminal)
-			throw new ORPCError('CONFLICT', {
-				message: 'Unable to allocate the next terminal code. Try again.',
-			});
-		await writeAuditLogBestEffort({
-			restaurantId: business.id,
-			branchId: branch.id,
-			actorUserId: user.id,
-			actorType: 'staff',
-			action: 'pos_terminal.created',
-			entityType: 'pos_terminal',
-			entityId: terminal.id,
-			headers: context.headers,
-		});
-		return {
-			terminal: {
-				id: terminal.id,
-				code: terminal.code,
-				name: terminal.name,
-			},
-			activationCode: activationCode.value,
-			activationCodeExpiresAt,
-		};
-	});
-
-export const regenerateTerminalActivationCode = procedure
-	.input(z.object({ terminalId: z.string().min(1) }))
-	.handler(async ({ context, input }) => {
-		const workspace = await requirePermission(context.headers, 'settings');
-		const terminal = await db.query.posTerminals.findFirst({
-			where: and(
-				eq(posTerminals.id, input.terminalId),
-				eq(posTerminals.restaurantId, workspace.business.id),
-				isNull(posTerminals.deletedAt),
-			),
-		});
-		if (!terminal)
-			throw new ORPCError('NOT_FOUND', { message: 'Terminal not found' });
-		const activationCode = await createTerminalActivationCode();
-		const now = new Date();
-		const expiresAt = new Date(now.getTime() + ACTIVATION_CODE_MILLISECONDS);
-		const activationCodeCiphertext = await encryptTerminalActivationCode(
-			activationCode.value,
-			terminalActivationEncryptionSecret(),
-		);
-		await db.batch([
-			db
-				.update(posDeviceRegistrations)
-				.set({ revokedAt: now })
-				.where(
-					and(
-						eq(posDeviceRegistrations.terminalId, terminal.id),
-						isNull(posDeviceRegistrations.revokedAt),
-					),
-				),
-			db
-				.update(posTerminals)
-				.set({
-					activationCodeHash: activationCode.hash,
-					activationCodeCiphertext,
-					activationCodeExpiresAt: expiresAt,
-					activationCodeUsedAt: null,
-				})
-				.where(eq(posTerminals.id, terminal.id)),
-		]);
-		return {
-			activationCode: activationCode.value,
-			activationCodeExpiresAt: expiresAt,
-		};
-	});
-
 export const revokeTerminalRegistration = procedure
 	.input(z.object({ terminalId: z.string().min(1) }))
 	.handler(async ({ context, input }) => {
@@ -1795,20 +1848,46 @@ export const revokeTerminalRegistration = procedure
 			where: and(
 				eq(posTerminals.id, input.terminalId),
 				eq(posTerminals.restaurantId, workspace.business.id),
+				inArray(
+					posTerminals.branchId,
+					workspace.branches.map((branch) => branch.id),
+				),
 				isNull(posTerminals.deletedAt),
 			),
 		});
 		if (!terminal)
 			throw new ORPCError('NOT_FOUND', { message: 'Terminal not found' });
-		await db
-			.update(posDeviceRegistrations)
-			.set({ revokedAt: new Date() })
-			.where(
-				and(
-					eq(posDeviceRegistrations.terminalId, terminal.id),
-					isNull(posDeviceRegistrations.revokedAt),
+		const revokedAt = new Date();
+		await db.batch([
+			db
+				.update(posDeviceRegistrations)
+				.set({ revokedAt })
+				.where(
+					and(
+						eq(posDeviceRegistrations.terminalId, terminal.id),
+						isNull(posDeviceRegistrations.revokedAt),
+					),
 				),
-			);
+			db
+				.update(posCashierSessions)
+				.set({ revokedAt })
+				.where(
+					and(
+						eq(posCashierSessions.terminalId, terminal.id),
+						isNull(posCashierSessions.revokedAt),
+					),
+				),
+		]);
+		await writeAuditLogBestEffort({
+			restaurantId: workspace.business.id,
+			branchId: terminal.branchId,
+			actorUserId: workspace.user.id,
+			actorType: 'staff',
+			action: 'pos_terminal.registration_revoked',
+			entityType: 'pos_terminal',
+			entityId: terminal.id,
+			headers: context.headers,
+		});
 		return { revoked: true as const };
 	});
 
@@ -1818,22 +1897,15 @@ export const updateTerminal = procedure
 			.object({
 				terminalId: z.string().min(1),
 				enabled: z.boolean().optional(),
-				code: terminalCodeSchema.optional(),
 				name: terminalNameSchema.optional(),
 			})
 			.refine(
-				(input) =>
-					input.enabled !== undefined ||
-					input.code !== undefined ||
-					input.name !== undefined,
+				(input) => input.enabled !== undefined || input.name !== undefined,
 				{ message: 'Provide a terminal field to update' },
 			),
 	)
 	.handler(async ({ context, input }) => {
 		const workspace = await requirePermission(context.headers, 'settings');
-		// Custom terminal-code updates are temporarily disabled. The field remains
-		// in the contract for compatibility, but is deliberately not persisted.
-		void input.code;
 		const terminalUpdates = {
 			...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
 			...(input.name ? { name: input.name } : {}),
@@ -1841,6 +1913,10 @@ export const updateTerminal = procedure
 		const terminalWhere = and(
 			eq(posTerminals.id, input.terminalId),
 			eq(posTerminals.restaurantId, workspace.business.id),
+			inArray(
+				posTerminals.branchId,
+				workspace.branches.map((branch) => branch.id),
+			),
 			isNull(posTerminals.deletedAt),
 		);
 		const updated = Object.keys(terminalUpdates).length
@@ -1848,14 +1924,60 @@ export const updateTerminal = procedure
 					.update(posTerminals)
 					.set(terminalUpdates)
 					.where(terminalWhere)
-					.returning({ id: posTerminals.id })
+					.returning({
+						id: posTerminals.id,
+						branchId: posTerminals.branchId,
+					})
 			: await db
-					.select({ id: posTerminals.id })
+					.select({
+						id: posTerminals.id,
+						branchId: posTerminals.branchId,
+					})
 					.from(posTerminals)
 					.where(terminalWhere)
 					.limit(1);
 		if (!updated.length)
 			throw new ORPCError('NOT_FOUND', { message: 'Terminal not found' });
+		if (input.enabled === false) {
+			const revokedAt = new Date();
+			await db.batch([
+				db
+					.update(posDeviceRegistrations)
+					.set({ revokedAt })
+					.where(
+						and(
+							eq(posDeviceRegistrations.terminalId, input.terminalId),
+							isNull(posDeviceRegistrations.revokedAt),
+						),
+					),
+				db
+					.update(posCashierSessions)
+					.set({ revokedAt })
+					.where(
+						and(
+							eq(posCashierSessions.terminalId, input.terminalId),
+							isNull(posCashierSessions.revokedAt),
+						),
+					),
+			]);
+		}
+		await writeAuditLogBestEffort({
+			restaurantId: workspace.business.id,
+			branchId: updated[0].branchId,
+			actorUserId: workspace.user.id,
+			actorType: 'staff',
+			action:
+				input.enabled === false
+					? 'pos_terminal.deactivated'
+					: 'pos_terminal.updated',
+			entityType: 'pos_terminal',
+			entityId: updated[0].id,
+			metadata: {
+				...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+				...(input.name ? { nameChanged: true } : {}),
+			},
+			headers: context.headers,
+		});
 		return { updated: true as const };
 	});
 
@@ -1869,6 +1991,10 @@ export const deleteTerminal = procedure
 				and(
 					eq(posTerminals.id, input.terminalId),
 					eq(posTerminals.restaurantId, workspace.business.id),
+					inArray(
+						posTerminals.branchId,
+						workspace.branches.map((branch) => branch.id),
+					),
 					isNull(posTerminals.deletedAt),
 					sql`not exists (
 						select 1 from ${orders}
@@ -1877,351 +2003,222 @@ export const deleteTerminal = procedure
 					)`,
 				),
 			)
-			.returning({ id: posTerminals.id });
-		if (deleted.length)
+			.returning({ id: posTerminals.id, branchId: posTerminals.branchId });
+		if (deleted.length) {
+			await writeAuditLogBestEffort({
+				restaurantId: workspace.business.id,
+				branchId: deleted[0].branchId,
+				actorUserId: workspace.user.id,
+				actorType: 'staff',
+				action: 'pos_terminal.deleted',
+				entityType: 'pos_terminal',
+				entityId: input.terminalId,
+				headers: context.headers,
+			});
 			return { deleted: true as const, disabled: false as const };
+		}
 		const terminal = await db.query.posTerminals.findFirst({
 			where: and(
 				eq(posTerminals.id, input.terminalId),
 				eq(posTerminals.restaurantId, workspace.business.id),
+				inArray(
+					posTerminals.branchId,
+					workspace.branches.map((branch) => branch.id),
+				),
 				isNull(posTerminals.deletedAt),
 			),
-			columns: { id: true },
+			columns: { id: true, branchId: true },
 		});
 		if (!terminal)
 			throw new ORPCError('NOT_FOUND', { message: 'Terminal not found' });
-		await db
-			.update(posTerminals)
-			.set({ enabled: false })
-			.where(eq(posTerminals.id, terminal.id));
+		const revokedAt = new Date();
+		await db.batch([
+			db
+				.update(posTerminals)
+				.set({ enabled: false })
+				.where(eq(posTerminals.id, terminal.id)),
+			db
+				.update(posDeviceRegistrations)
+				.set({ revokedAt })
+				.where(
+					and(
+						eq(posDeviceRegistrations.terminalId, terminal.id),
+						isNull(posDeviceRegistrations.revokedAt),
+					),
+				),
+			db
+				.update(posCashierSessions)
+				.set({ revokedAt })
+				.where(
+					and(
+						eq(posCashierSessions.terminalId, terminal.id),
+						isNull(posCashierSessions.revokedAt),
+					),
+				),
+		]);
+		await writeAuditLogBestEffort({
+			restaurantId: workspace.business.id,
+			branchId: terminal.branchId,
+			actorUserId: workspace.user.id,
+			actorType: 'staff',
+			action: 'pos_terminal.deactivated',
+			entityType: 'pos_terminal',
+			entityId: terminal.id,
+			metadata: { reason: 'active_orders' },
+			headers: context.headers,
+		});
 		return { deleted: false as const, disabled: true as const };
 	});
 
-export const lockPosSession = procedure.handler(async ({ context }) => {
-	let userId: string | undefined;
-	try {
-		const workspace = await requireWorkspace(context.headers);
-		userId = workspace.user.id;
-		if (!['sales_manager', 'admin', 'super_admin'].includes(workspace.role)) {
-			throw new ORPCError('FORBIDDEN', {
-				message: 'Only a manager can lock a backoffice session',
-			});
-		}
-		const user = await db.query.users.findFirst({
-			where: eq(users.id, workspace.user.id),
-		});
-		if (!user?.posPin) {
-			throw new ORPCError('BAD_REQUEST', {
-				message: 'Set your POS PIN from My profile before opening the POS',
-			});
-		}
-		const updated = await db
-			.update(sessions)
-			.set({
-				posLocked: true,
-				posLockedAt: new Date(),
-				posUnlockFailures: 0,
-				posUnlockBlockedUntil: null,
-			})
-			.where(
-				and(
-					eq(sessions.id, workspace.session.id),
-					eq(sessions.userId, workspace.authenticatedUser.id),
-				),
-			)
-			.returning({ id: sessions.id });
-		if (!updated.length) {
-			throw new ORPCError('UNAUTHORIZED', {
-				message: 'Your login session is no longer available',
-			});
-		}
-		await writeAuditLogBestEffort({
-			restaurantId: workspace.business.id,
-			branchId: workspace.activeBranch.id,
-			actorUserId: workspace.user.id,
-			actorType: 'staff',
-			action: 'backoffice.locked_to_pos',
-			entityType: 'session',
-			entityId: workspace.session.id,
-			headers: context.headers,
-		});
-		return {
-			locked: true,
-			actor: null,
-		};
-	} catch (cause) {
-		if (cause instanceof ORPCError) throw cause;
-		console.error('[Jiko] Unable to lock POS session', { userId, cause });
-		throw new ORPCError('INTERNAL_SERVER_ERROR', {
-			message:
-				'Unable to lock this POS session. Check that the latest database migration is applied.',
-		});
-	}
+export const cashierSessionStatus = procedure.handler(async ({ context }) => {
+	const { registration, business, branch } =
+		await requireTerminalScope(context);
+	const session = await currentCashierSession(
+		context,
+		registration.terminal.id,
+		business.id,
+	);
+	const operator = session
+		? await resolveTerminalCashier(business, branch, session.cashierId)
+		: null;
+	if (session && !operator)
+		await revokeCurrentCashierSession(
+			context,
+			registration.terminal.id,
+			business.id,
+		);
+	return {
+		terminal: {
+			id: registration.terminal.id,
+			code: registration.terminal.code,
+			name: registration.terminal.name,
+		},
+		organization: {
+			id: shortOrganizationId(business.id),
+			name: business.name,
+		},
+		branch: { id: branch.id, name: branch.name },
+		cashier: operator
+			? { id: operator.user.id, name: operator.user.name }
+			: null,
+	};
 });
 
-async function recordPosPinFailure(
-	session: { id: string; posUnlockFailures?: number | null },
-	now: Date,
-) {
-	const blockedUntil = new Date(now.getTime() + 5 * 60 * 1000);
-	const rows = await db
-		.update(sessions)
-		.set({
-			posUnlockFailures: sql<number>`
-				case
-					when coalesce(${sessions.posUnlockFailures}, 0) + 1 >= 5 then 0
-					else coalesce(${sessions.posUnlockFailures}, 0) + 1
-				end
-			`,
-			posUnlockBlockedUntil: sql<Date | null>`
-				case
-					when coalesce(${sessions.posUnlockFailures}, 0) + 1 >= 5
-					then ${blockedUntil.getTime()}
-					else null
-				end
-			`,
-		})
-		.where(eq(sessions.id, session.id))
-		.returning({ blockedUntil: sessions.posUnlockBlockedUntil });
-	return Boolean(rows[0]?.blockedUntil);
-}
-
-async function posStaffForBranch(
-	business: typeof restaurants.$inferSelect,
-	branch: typeof restaurants.$inferSelect,
-) {
-	const memberRows = await db
-		.select({
-			memberId: restaurantMembers.id,
-			allBranches: restaurantMembers.allBranches,
-			userId: users.id,
-			name: users.name,
-			role: restaurantMembers.role,
-			posPin: users.posPin,
-		})
-		.from(restaurantMembers)
-		.innerJoin(users, eq(users.id, restaurantMembers.userId))
-		.where(eq(restaurantMembers.restaurantId, business.id));
-	const restrictedMemberIds = memberRows
-		.filter((member) => !member.allBranches)
-		.map((member) => member.memberId);
-	const assignments = restrictedMemberIds.length
-		? await db
-				.select({
-					memberId: restaurantMemberBranches.memberId,
-					restaurantId: restaurantMemberBranches.restaurantId,
-				})
-				.from(restaurantMemberBranches)
-				.where(inArray(restaurantMemberBranches.memberId, restrictedMemberIds))
-		: [];
-	const available = memberRows.filter(
-		(member) =>
-			Boolean(member.posPin) &&
-			staffCanAccessBranch(
-				member.allBranches,
-				assignments
-					.filter((assignment) => assignment.memberId === member.memberId)
-					.map((assignment) => assignment.restaurantId),
-				branch.id,
-			),
-	);
-	if (!available.some((member) => member.userId === business.ownerId)) {
-		const owner = await db.query.users.findFirst({
-			where: eq(users.id, business.ownerId),
-		});
-		if (owner?.posPin)
-			available.unshift({
-				memberId: '',
-				allBranches: true,
-				userId: owner.id,
-				name: owner.name,
-				role: 'super_admin',
-				posPin: owner.posPin,
-			});
-	}
-	return available.map((member) => ({
-		...member,
-		name:
-			member.name.trim() ||
-			(member.role === 'super_admin' ? 'Admin' : 'Staff member'),
-	}));
-}
-
-export const unlockOrSwitchPosSession = procedure
+export const cashierLogin = procedure
 	.input(
 		z.object({
-			mode: z.literal('pos'),
-			userId: z.string().min(1).optional(),
+			username: z.string().trim().min(1).max(160),
 			pin: posPinSchema,
-			branchId: z.string().min(1),
-			openingFloat: z.number().min(0).max(100000).default(0),
 		}),
 	)
 	.handler(async ({ context, input }) => {
-		const workspace = await requireWorkspace(context.headers, {
-			allowPosLocked: true,
-			ignorePosActor: true,
-		});
-		const registration = await requireTerminalDeviceRegistration(context);
-		if (registration.terminal.restaurantId !== workspace.business.id)
-			throw new ORPCError('FORBIDDEN', {
-				message: 'This terminal is assigned to another workspace',
-			});
-		const branch = workspace.branches.find(
-			(candidate) =>
-				candidate.id === input.branchId &&
-				candidate.id === registration.terminal.branchId,
-		);
-		if (!branch)
-			throw new ORPCError('NOT_FOUND', {
-				message: 'Branch not found',
-			});
-
-		const now = new Date();
-		const sessionRow = await db.query.sessions.findFirst({
-			where: and(
-				eq(sessions.id, workspace.session.id),
-				eq(sessions.userId, workspace.authenticatedUser.id),
-			),
-		});
-		if (!sessionRow)
-			throw new ORPCError('UNAUTHORIZED', {
-				message: 'Your login session is no longer available',
-			});
-		if (
-			sessionRow.posUnlockBlockedUntil &&
-			sessionRow.posUnlockBlockedUntil > now
-		) {
-			const seconds = Math.max(
-				1,
-				Math.ceil(
-					(sessionRow.posUnlockBlockedUntil.getTime() - now.getTime()) / 1000,
+		const { registration, business, branch } =
+			await requireTerminalScope(context);
+		const attempt = await cashierLoginAttempt(registration.terminal.id);
+		assertCashierLoginAllowed(attempt);
+		const username = input.username.toLowerCase();
+		const candidates = await db
+			.select({ member: restaurantMembers, user: users })
+			.from(restaurantMembers)
+			.innerJoin(users, eq(users.id, restaurantMembers.userId))
+			.where(
+				and(
+					eq(restaurantMembers.restaurantId, business.id),
+					or(
+						sql`lower(${users.email}) = ${username}`,
+						sql`lower(${users.name}) = ${username}`,
+					),
 				),
-			);
-			throw new ORPCError('TOO_MANY_REQUESTS', {
-				message: `Too many attempts. Try again in ${seconds} seconds`,
-			});
-		}
-
-		if (!input.userId) {
-			const blocked = await recordPosPinFailure(sessionRow, now);
-			await writeAuditLogBestEffort({
-				restaurantId: workspace.business.id,
-				branchId: branch.id,
-				actorUserId: workspace.authenticatedUser.id,
-				actorType: 'staff',
-				action: 'pos_pin.verification_failed',
-				entityType: 'session',
-				entityId: sessionRow.id,
-				metadata: { mode: 'pos', blocked, missingOperator: true },
-				headers: context.headers,
-			});
-			throw new ORPCError('BAD_REQUEST', {
-				message: 'Select a staff member and enter their PIN',
-			});
-		}
-		const staff = await posStaffForBranch(workspace.business, branch);
-		const matchedOperator = staff.find(
-			(candidate) =>
-				candidate.userId === input.userId && input.pin === candidate.posPin,
-		);
-		if (matchedOperator) {
-			await db
-				.update(sessions)
-				.set({
-					posActorUserId: matchedOperator.userId,
-					posUnlockFailures: 0,
-					posUnlockBlockedUntil: null,
-				})
-				.where(eq(sessions.id, sessionRow.id));
-			await db
-				.update(users)
-				.set({ lastAccessBranchId: branch.id })
-				.where(
-					inArray(users.id, [
-						workspace.authenticatedUser.id,
-						matchedOperator.userId,
-					]),
-				);
-			let register = await db.query.posRegisterSessions.findFirst({
-				where: and(
-					eq(posRegisterSessions.restaurantId, branch.id),
-					eq(posRegisterSessions.openedById, matchedOperator.userId),
-					eq(posRegisterSessions.status, 'open'),
-				),
-			});
-			if (!register) {
-				const row = {
-					id: ulid(),
-					restaurantId: branch.id,
-					openedById: matchedOperator.userId,
-					cashCountingEnabled: branch.posCashCountingEnabled,
-					openingFloat: branch.posCashCountingEnabled
-						? toMinorUnits(input.openingFloat)
-						: 0,
-					status: 'open' as const,
-				};
-				await db.insert(posRegisterSessions).values(row).onConflictDoNothing();
-				register = await db.query.posRegisterSessions.findFirst({
+			)
+			.limit(2);
+		const memberCandidate = candidates.length === 1 ? candidates[0] : undefined;
+		const ownerCandidate = memberCandidate
+			? null
+			: await db.query.users.findFirst({
 					where: and(
-						eq(posRegisterSessions.restaurantId, branch.id),
-						eq(posRegisterSessions.openedById, matchedOperator.userId),
-						eq(posRegisterSessions.status, 'open'),
+						eq(users.id, business.ownerId),
+						or(
+							sql`lower(${users.email}) = ${username}`,
+							sql`lower(${users.name}) = ${username}`,
+						),
 					),
 				});
-			}
-			if (!register)
-				throw new ORPCError('INTERNAL_SERVER_ERROR', {
-					message: 'Unable to open the POS register',
-				});
+		const candidate = memberCandidate?.user ?? ownerCandidate;
+		const operator = candidate
+			? await resolveTerminalCashier(business, branch, candidate.id)
+			: null;
+		const valid = await verifyPosPin(input.pin, candidate?.posPin ?? null);
+		if (!candidate || !operator || !valid) {
+			await recordCashierLoginFailure(registration.terminal.id, attempt);
 			await writeAuditLogBestEffort({
-				restaurantId: workspace.business.id,
+				restaurantId: business.id,
 				branchId: branch.id,
-				actorUserId: matchedOperator.userId,
-				actorType: 'staff',
-				action: 'pos.operator_authenticated',
-				entityType: 'session',
-				entityId: sessionRow.id,
-				metadata: { registerId: register.id },
+				actorType: 'api',
+				action: 'pos.cashier.sign_in_failed',
+				entityType: 'pos_terminal',
+				entityId: registration.terminal.id,
 				headers: context.headers,
 			});
-			return {
-				mode: 'pos' as const,
-				actor: {
-					id: matchedOperator.userId,
-					name: matchedOperator.name,
-				},
-				registerId: register.id,
-			};
+			throw new ORPCError('UNAUTHORIZED', {
+				message: 'Incorrect username or PIN for this terminal',
+			});
 		}
-
-		const blocked = await recordPosPinFailure(sessionRow, now);
-		console.warn('[Jiko] POS PIN verification failed', {
-			sessionId: sessionRow.id,
-			requestedUserId: input.userId,
-			blocked,
+		await clearCashierLoginFailures(registration.terminal.id);
+		await revokeCurrentCashierSession(
+			context,
+			registration.terminal.id,
+			business.id,
+		);
+		await issueCashierSession(context, {
+			terminalId: registration.terminal.id,
+			restaurantId: business.id,
+			cashierId: candidate.id,
 		});
 		await writeAuditLogBestEffort({
-			restaurantId: workspace.business.id,
+			restaurantId: business.id,
 			branchId: branch.id,
-			actorUserId: workspace.authenticatedUser.id,
+			actorUserId: candidate.id,
 			actorType: 'staff',
-			action: 'pos_pin.verification_failed',
-			entityType: 'session',
-			entityId: sessionRow.id,
-			metadata: {
-				mode: 'pos',
-				blocked,
-				requestedUserId: input.userId,
-			},
+			action: 'pos.cashier.signed_in',
+			entityType: 'pos_terminal',
+			entityId: registration.terminal.id,
 			headers: context.headers,
 		});
-		throw new ORPCError(blocked ? 'TOO_MANY_REQUESTS' : 'BAD_REQUEST', {
-			message: blocked
-				? 'Too many incorrect attempts. Try again in 5 minutes'
-				: 'Incorrect staff member or PIN',
-		});
+		return {
+			cashier: { id: candidate.id, name: candidate.name },
+			terminal: {
+				id: registration.terminal.id,
+				name: registration.terminal.name,
+			},
+		};
 	});
+
+export const cashierLogout = procedure.handler(async ({ context }) => {
+	const { registration, business, branch } =
+		await requireTerminalScope(context);
+	const session = await currentCashierSession(
+		context,
+		registration.terminal.id,
+		business.id,
+	);
+	await revokeCurrentCashierSession(
+		context,
+		registration.terminal.id,
+		business.id,
+	);
+	if (session)
+		await writeAuditLogBestEffort({
+			restaurantId: business.id,
+			branchId: branch.id,
+			actorUserId: session.cashierId,
+			actorType: 'staff',
+			action: 'pos.cashier.signed_out',
+			entityType: 'pos_terminal',
+			entityId: registration.terminal.id,
+			headers: context.headers,
+		});
+	return { signedOut: true as const };
+});
 
 export const bootstrap = procedure
 	.input(
@@ -2230,49 +2227,37 @@ export const bootstrap = procedure
 		}),
 	)
 	.handler(async ({ context, input }) => {
-		const terminalRegistration =
-			await requireTerminalDeviceRegistration(context);
-		const workspace = await requirePermission(context.headers, 'pos');
-		if (terminalRegistration.terminal.restaurantId !== workspace.business.id)
-			throw new ORPCError('FORBIDDEN', {
-				message: 'This terminal is assigned to another workspace',
-			});
-		const operatorAuthenticated = workspace.posOperatorAuthenticated;
-		const activeSessionId = operatorAuthenticated ? input.sessionId : undefined;
+		const workspace = await requirePosOperator(context, input.branchId);
+		const { terminalRegistration, branch, business, user, role } = workspace;
+		const activeSessionId = input.sessionId;
 		let register = activeSessionId
 			? await db.query.posRegisterSessions.findFirst({
 					where: and(
 						eq(posRegisterSessions.id, activeSessionId),
+						eq(posRegisterSessions.restaurantId, branch.id),
+						eq(
+							posRegisterSessions.terminalId,
+							terminalRegistration.terminal.id,
+						),
 						eq(posRegisterSessions.openedById, workspace.user.id),
 						eq(posRegisterSessions.status, 'open'),
 					),
 				})
 			: null;
-		const branch = workspace.branches.find(
-			(candidate) =>
-				candidate.id === terminalRegistration.terminal.branchId &&
-				(!activeSessionId || candidate.id === register?.restaurantId),
-		);
-		if (!branch)
+		if (activeSessionId && !register)
 			throw new Error(
-				input.sessionId
-					? 'This POS session is closed or unavailable'
-					: 'Branch not found',
+				'This POS session is closed, unavailable, or belongs to another terminal',
 			);
 		if (!activeSessionId)
 			register = await db.query.posRegisterSessions.findFirst({
 				where: and(
 					eq(posRegisterSessions.restaurantId, branch.id),
+					eq(posRegisterSessions.terminalId, terminalRegistration.terminal.id),
 					eq(posRegisterSessions.openedById, workspace.user.id),
 					eq(posRegisterSessions.status, 'open'),
-					operatorAuthenticated ? undefined : sql`false`,
 				),
 			});
-		const { user, branches, business, role } = workspace;
-		const posStaff = await posStaffForBranch(business, branch);
-		const currentOperator = posStaff.find(
-			(member) => member.userId === user.id,
-		);
+		const branches = [branch];
 		const assignments = await db
 			.select({ item: items, assignment: itemBranches })
 			.from(itemBranches)
@@ -2371,20 +2356,7 @@ export const bootstrap = procedure
 				),
 			)
 			.orderBy(desc(orders.updatedAt));
-		const activeOrders: Awaited<ReturnType<typeof orderBundle>>[] = [];
-		const activeOrderReplicas: PosOrderReplicaDocument[] = [];
-		const activeOrderBundles = await orderBundlesInBatches(activeOrderRows);
-		for (const [index, order] of activeOrderRows.entries()) {
-			const bundle = activeOrderBundles[index];
-			if (!bundle) continue;
-			activeOrders.push(bundle);
-			const replica = await orderReplicaDocument(
-				order,
-				terminalRegistration.terminal.code,
-				bundle,
-			);
-			if (replica) activeOrderReplicas.push(replica);
-		}
+		const activeOrders = await orderBundlesInBatches(activeOrderRows);
 		return {
 			terminal: {
 				id: terminalRegistration.terminal.id,
@@ -2414,15 +2386,10 @@ export const bootstrap = procedure
 			},
 			operator: {
 				id: user.id,
-				name: currentOperator?.name ?? (user.name.trim() || 'Staff member'),
+				name: user.name.trim() || 'Staff member',
 			},
 			role,
-			posLocked: workspace.posLocked,
-			operatorAuthenticated,
-			posStaff: posStaff.map((member) => ({
-				id: member.userId,
-				name: member.name,
-			})),
+			operatorAuthenticated: true,
 			posCashCountingEnabled: branch.posCashCountingEnabled,
 			register,
 			items: assignments.map(({ item, assignment }) => ({
@@ -2439,17 +2406,13 @@ export const bootstrap = procedure
 			discounts: discountRows,
 			paymentMethods,
 			activeOrders,
-			activeOrderReplicas,
 		};
 	});
 
 export const searchCustomers = procedure
 	.input(branchInput.extend({ search: z.string().trim().max(100) }))
 	.handler(async ({ context, input }) => {
-		const { business } = await requirePosOperator(
-			context.headers,
-			input.branchId,
-		);
+		const { business } = await requirePosOperator(context, input.branchId);
 		const pattern = `%${input.search.toLowerCase()}%`;
 		const rows = await db
 			.select({ customer: customers, hasOrders: customerHasOrders() })
@@ -2481,7 +2444,7 @@ export const createCustomer = procedure
 	)
 	.handler(async ({ context, input }) => {
 		const { business, user } = await requirePosOperator(
-			context.headers,
+			context,
 			input.branchId,
 		);
 		const identity = customerIdentityValues(input);
@@ -2520,10 +2483,7 @@ export const updateCustomer = procedure
 			}),
 	)
 	.handler(async ({ context, input }) => {
-		const { business } = await requirePosOperator(
-			context.headers,
-			input.branchId,
-		);
+		const { business } = await requirePosOperator(context, input.branchId);
 		const identity = customerIdentityValues(input);
 		await assertUniqueCustomerIdentity({
 			restaurantId: business.id,
@@ -2562,7 +2522,7 @@ export const deleteCustomer = procedure
 	.input(branchInput.extend({ id: z.string().min(1) }))
 	.handler(async ({ context, input }) => {
 		const { business, user } = await requirePosOperator(
-			context.headers,
+			context,
 			input.branchId,
 		);
 		return deleteCustomerRecord({
@@ -2581,7 +2541,7 @@ export const setCustomerStatus = procedure
 	)
 	.handler(async ({ context, input }) => {
 		const { business, user } = await requirePosOperator(
-			context.headers,
+			context,
 			input.branchId,
 		);
 		const updated = await db
@@ -2610,7 +2570,7 @@ export const validateDiscount = procedure
 	)
 	.handler(async ({ context, input }) => {
 		const { branch, business } = await requirePosOperator(
-			context.headers,
+			context,
 			input.branchId,
 		);
 		if (!input.code)
@@ -2643,13 +2603,12 @@ export const validateDiscount = procedure
 export const openRegister = procedure
 	.input(branchInput.extend({ openingFloat: z.number().min(0).max(100000) }))
 	.handler(async ({ context, input }) => {
-		const { branch, user, business } = await requirePosOperator(
-			context.headers,
-			input.branchId,
-		);
+		const { branch, user, business, terminalRegistration, cashierSession } =
+			await requirePosOperator(context, input.branchId);
 		const current = await db.query.posRegisterSessions.findFirst({
 			where: and(
 				eq(posRegisterSessions.restaurantId, branch.id),
+				eq(posRegisterSessions.terminalId, terminalRegistration.terminal.id),
 				eq(posRegisterSessions.openedById, user.id),
 				sql`${posRegisterSessions.status} in ('open', 'closing')`,
 			),
@@ -2659,11 +2618,16 @@ export const openRegister = procedure
 				throw new ORPCError('CONFLICT', {
 					message: 'This register is currently closing',
 				});
+			await db
+				.update(posCashierSessions)
+				.set({ registerSessionId: current.id })
+				.where(eq(posCashierSessions.id, cashierSession.id));
 			return current;
 		}
 		const session = {
 			id: ulid(),
 			restaurantId: branch.id,
+			terminalId: terminalRegistration.terminal.id,
 			openedById: user.id,
 			cashCountingEnabled: branch.posCashCountingEnabled,
 			openingFloat: branch.posCashCountingEnabled
@@ -2675,6 +2639,7 @@ export const openRegister = procedure
 			status: sql<'open' | 'closed'>`case when not exists (
 				select 1 from ${posRegisterSessions}
 				where ${posRegisterSessions.restaurantId} = ${branch.id}
+					and ${posRegisterSessions.terminalId} = ${terminalRegistration.terminal.id}
 					and ${posRegisterSessions.openedById} = ${user.id}
 					and ${posRegisterSessions.status} in ('open', 'closing')
 			) then 'open' else null end`,
@@ -2688,6 +2653,7 @@ export const openRegister = procedure
 			const active = await db.query.posRegisterSessions.findFirst({
 				where: and(
 					eq(posRegisterSessions.restaurantId, branch.id),
+					eq(posRegisterSessions.terminalId, terminalRegistration.terminal.id),
 					eq(posRegisterSessions.openedById, user.id),
 					sql`${posRegisterSessions.status} in ('open', 'closing')`,
 				),
@@ -2701,6 +2667,7 @@ export const openRegister = procedure
 		const opened = await db.query.posRegisterSessions.findFirst({
 			where: and(
 				eq(posRegisterSessions.restaurantId, branch.id),
+				eq(posRegisterSessions.terminalId, terminalRegistration.terminal.id),
 				eq(posRegisterSessions.openedById, user.id),
 				eq(posRegisterSessions.status, 'open'),
 			),
@@ -2709,6 +2676,10 @@ export const openRegister = procedure
 			throw new ORPCError('INTERNAL_SERVER_ERROR', {
 				message: 'Unable to open the POS register',
 			});
+		await db
+			.update(posCashierSessions)
+			.set({ registerSessionId: opened.id })
+			.where(eq(posCashierSessions.id, cashierSession.id));
 		if (opened.id === session.id)
 			await writeAuditLogBestEffort({
 				restaurantId: business.id,
@@ -2754,14 +2725,13 @@ async function configuredRegisterMethods(
 export const registerSummary = procedure
 	.input(sessionInput)
 	.handler(async ({ context, input }) => {
-		const { branch, user, business } = await requirePosOperator(
-			context.headers,
-			input.branchId,
-		);
+		const { branch, user, business, terminalRegistration } =
+			await requirePosOperator(context, input.branchId);
 		const session = await requireClosableRegister(
 			branch,
 			user.id,
 			input.sessionId,
+			terminalRegistration.terminal.id,
 		);
 		const movements = await sessionMovements(session.id);
 		const configured = await configuredRegisterMethods(business.id, branch.id);
@@ -2807,36 +2777,13 @@ export const closeRegister = procedure
 		}),
 	)
 	.handler(async ({ context, input }) => {
-		const {
-			branch,
-			user,
-			business,
-			session: loginSession,
-		} = await requirePosOperator(context.headers, input.branchId);
+		const { branch, user, business, terminalRegistration, cashierSession } =
+			await requirePosOperator(context, input.branchId);
 		const now = new Date();
-		if (
-			loginSession.posUnlockBlockedUntil &&
-			loginSession.posUnlockBlockedUntil > now
-		)
-			throw new ORPCError('TOO_MANY_REQUESTS', {
-				message: 'Too many incorrect attempts. Try again later',
+		if (!(await verifyPosPin(input.pin, user.posPin)))
+			throw new ORPCError('UNAUTHORIZED', {
+				message: 'Incorrect staff PIN',
 			});
-		const operator = await db.query.users.findFirst({
-			where: eq(users.id, user.id),
-		});
-		if (!operator?.posPin || input.pin !== operator.posPin) {
-			const blocked = await recordPosPinFailure(loginSession, now);
-			console.warn('[Jiko] Register close PIN verification failed', {
-				sessionId: loginSession.id,
-				operatorUserId: user.id,
-				blocked,
-			});
-			throw new ORPCError(blocked ? 'TOO_MANY_REQUESTS' : 'BAD_REQUEST', {
-				message: blocked
-					? 'Too many incorrect attempts. Try again in 5 minutes'
-					: 'Incorrect staff PIN',
-			});
-		}
 		// A worker can disappear after claiming a close but before finalizing it.
 		// Let the same operator recover that claim after a short safety window.
 		await db
@@ -2862,7 +2809,12 @@ export const closeRegister = procedure
 			branch,
 			user.id,
 			input.sessionId,
+			terminalRegistration.terminal.id,
 		);
+		if (session.terminalId !== terminalRegistration.terminal.id)
+			throw new ORPCError('FORBIDDEN', {
+				message: 'This register session belongs to another terminal',
+			});
 		if (session.cashCountingEnabled && !input.actual)
 			throw new ORPCError('BAD_REQUEST', {
 				message: 'Count each payment method before closing the register',
@@ -3010,13 +2962,9 @@ export const closeRegister = procedure
 			}
 		})();
 		await db
-			.update(sessions)
-			.set({
-				posActorUserId: null,
-				posUnlockFailures: 0,
-				posUnlockBlockedUntil: null,
-			})
-			.where(eq(sessions.id, loginSession.id));
+			.update(posCashierSessions)
+			.set({ registerSessionId: null })
+			.where(eq(posCashierSessions.id, cashierSession.id));
 		await writeAuditLogBestEffort({
 			restaurantId: business.id,
 			branchId: branch.id,
@@ -3038,22 +2986,18 @@ export const closeRegister = procedure
 		return summary;
 	});
 
-type ReplicatedOrderIdentity = {
-	id: string;
-	orderDate: string;
-	orderRef: string;
-	sequence: number;
-	createdAt: number;
-};
-
 async function savePosOrder(
 	context: ORPCContext,
 	input: z.infer<typeof saveOrderInput>,
-	replicatedIdentity?: ReplicatedOrderIdentity,
 ) {
 	const { branch, user, business, terminalRegistration } =
-		await requirePosOperator(context.headers, input.branchId);
-	const register = await requireOpenRegister(branch, user.id, input.sessionId);
+		await requirePosOperator(context, input.branchId);
+	const register = await requireOpenRegister(
+		branch,
+		user.id,
+		input.sessionId,
+		terminalRegistration.terminal.id,
+	);
 	if (input.action === 'pay' && !input.payments.length)
 		throw new Error('Add at least one payment method');
 	if (input.action === 'pay')
@@ -3133,11 +3077,8 @@ async function savePosOrder(
 		});
 		if (!existing) throw new Error('Held order not found');
 	}
-	const orderId = existing?.id ?? replicatedIdentity?.id ?? ulid();
-	const orderDate =
-		existing?.orderDate ??
-		replicatedIdentity?.orderDate ??
-		orderDateUtc(new Date());
+	const orderId = existing?.id ?? ulid();
+	const orderDate = existing?.orderDate ?? orderDateUtc(new Date());
 	const orderNumber =
 		existing?.orderNumber ?? (await nextOrderNumber(branch.id, orderDate));
 	const sequence = existing?.orderRef
@@ -3145,20 +3086,18 @@ async function savePosOrder(
 				existing.orderRef,
 				orderDate,
 				terminalRegistration.terminal.code,
-			) ?? replicatedIdentity?.sequence)
-		: (replicatedIdentity?.sequence ??
-			(await latestTerminalOrderSequence(
+			) ?? undefined)
+		: (await latestTerminalOrderSequence(
 				terminalRegistration.terminal.id,
 				terminalRegistration.terminal.code,
 				orderDate,
-			)) + 1);
+			)) + 1;
 	if (!sequence)
 		throw new ORPCError('BAD_REQUEST', {
 			message: 'The terminal order sequence is invalid',
 		});
 	const orderRef =
 		existing?.orderRef ??
-		replicatedIdentity?.orderRef ??
 		terminalOrderReference(
 			orderDate,
 			terminalRegistration.terminal.code,
@@ -3218,9 +3157,6 @@ async function savePosOrder(
 		total: totals.total,
 		inventoryCommitted: committing,
 		sentAt: committing ? new Date() : null,
-		...(replicatedIdentity
-			? { createdAt: new Date(replicatedIdentity.createdAt) }
-			: {}),
 	};
 	const lineValues = resolved.map((line) => ({
 		id: line.id,
@@ -3422,425 +3358,6 @@ export const saveOrder = procedure
 	.input(saveOrderInput)
 	.handler(({ context, input }) => savePosOrder(context, input));
 
-export const replicationSnapshot = procedure
-	.input(branchInput)
-	.handler(async ({ context, input }) => {
-		const { branch, business, terminalRegistration } = await requirePosOperator(
-			context.headers,
-			input.branchId,
-		);
-		const customerRows = await db
-			.select({ customer: customers, hasOrders: customerHasOrders() })
-			.from(customers)
-			.where(eq(customers.restaurantId, business.id))
-			.orderBy(desc(customers.createdAt));
-		const activeOrderRows = await db
-			.select()
-			.from(orders)
-			.where(
-				and(
-					eq(orders.restaurantId, branch.id),
-					eq(orders.terminalId, terminalRegistration.terminal.id),
-					inArray(orders.status, ['held', 'open', 'completed', 'served']),
-				),
-			)
-			.orderBy(
-				sql<number>`case when ${orders.status} in ('held', 'open') then 0 else 1 end`,
-				desc(orders.updatedAt),
-			)
-			.limit(500);
-		const orderDocuments: PosOrderReplicaDocument[] = [];
-		const activeOrderBundles = await orderBundlesInBatches(activeOrderRows);
-		for (const [index, order] of activeOrderRows.entries()) {
-			const document = await orderReplicaDocument(
-				order,
-				terminalRegistration.terminal.code,
-				activeOrderBundles[index],
-			);
-			if (document) orderDocuments.push(document);
-		}
-		const sequenceDate = orderDateUtc(new Date());
-		return {
-			serverTime: Date.now(),
-			sequence: {
-				orderDate: sequenceDate,
-				latest: await latestTerminalOrderSequence(
-					terminalRegistration.terminal.id,
-					terminalRegistration.terminal.code,
-					sequenceDate,
-				),
-			},
-			orders: orderDocuments,
-			customers: customerRows.map(({ customer, hasOrders }) =>
-				customerReplicaDocument(customer, Boolean(hasOrders)),
-			),
-		};
-	});
-
-function initialReplicatedOrderWorkflowState(
-	payload: PosOfflineOrderPayload,
-): PosOfflineWorkflowState {
-	if (payload.action === 'hold')
-		return {
-			status: 'held',
-			paymentStatus: 'unpaid',
-			kitchenStatus: null,
-		};
-	return {
-		status: 'open',
-		paymentStatus: payload.action === 'pay' ? 'paid' : 'unpaid',
-		kitchenStatus: 'to_cook',
-	};
-}
-
-function sameReplicatedOrderWorkflowState(
-	left: PosOfflineWorkflowState,
-	right: PosOfflineWorkflowState,
-) {
-	return (
-		left.status === right.status &&
-		left.paymentStatus === right.paymentStatus &&
-		left.kitchenStatus === right.kitchenStatus
-	);
-}
-
-export const pushReplicatedOrders = procedure
-	.input(
-		branchInput.extend({
-			rows: z.array(posReplicationOrderRowSchema).min(1).max(100),
-		}),
-	)
-	.handler(async ({ context, input }) => {
-		const { branch, business, terminalRegistration, user } =
-			await requirePosOperator(context.headers, input.branchId);
-		const conflicts: PosOrderReplicaDocument[] = [];
-		const rows = [...input.rows].sort((left, right) => {
-			const byDate = left.newDocumentState.orderDate.localeCompare(
-				right.newDocumentState.orderDate,
-			);
-			return (
-				byDate ||
-				left.newDocumentState.sequence - right.newDocumentState.sequence
-			);
-		});
-		for (const row of rows) {
-			const document = posOrderReplicaDocumentSchema.parse(
-				row.newDocumentState,
-			);
-			if (document._deleted)
-				throw new ORPCError('BAD_REQUEST', {
-					message: 'Replicated POS orders cannot be deleted',
-				});
-			if (
-				document.branchId !== branch.id ||
-				document.terminalCode !== terminalRegistration.terminal.code ||
-				!isValidUlid(document.id) ||
-				!isValidTerminalOrderIdentity({
-					orderRef: document.orderRef,
-					orderDate: document.orderDate,
-					terminalCode: terminalRegistration.terminal.code,
-					sequence: document.sequence,
-				})
-			)
-				throw new ORPCError('FORBIDDEN', {
-					message: 'This order does not belong to the registered terminal',
-				});
-			const existing = await db.query.orders.findFirst({
-				where: eq(orders.id, document.id),
-			});
-			if (
-				!isValidPosOfflineOrderTimestamps({
-					createdAt: document.createdAt,
-					updatedAt: document.updatedAt,
-				}) ||
-				document.orderDate !==
-					(existing?.orderDate ?? orderDateUtc(new Date(document.createdAt)))
-			)
-				throw new ORPCError('BAD_REQUEST', {
-					message: 'The order creation time is invalid',
-				});
-			const payload = posOfflineOrderPayloadSchema.parse(
-				JSON.parse(document.payload),
-			);
-			if (payload.branchId !== branch.id)
-				throw new ORPCError('FORBIDDEN', {
-					message: 'The order payload belongs to another location',
-				});
-			const assumedPayload = row.assumedMasterState
-				? posOfflineOrderPayloadSchema.parse(
-						JSON.parse(row.assumedMasterState.payload),
-					)
-				: null;
-			const workflowOnlyChange = Boolean(
-				existing &&
-					row.assumedMasterState &&
-					assumedPayload &&
-					payload.workflowOperations.length > 0 &&
-					isSamePosOfflineOrderBasePayload(assumedPayload, payload),
-			);
-			const serverChanged = Boolean(
-				existing &&
-					row.assumedMasterState?.serverUpdatedAt !== null &&
-					row.assumedMasterState?.serverUpdatedAt !== undefined &&
-					existing.updatedAt.getTime() !==
-						row.assumedMasterState.serverUpdatedAt,
-			);
-			if (existing) {
-				if (
-					existing.restaurantId !== branch.id ||
-					existing.terminalId !== terminalRegistration.terminal.id ||
-					existing.orderRef !== document.orderRef
-				)
-					throw new ORPCError('FORBIDDEN', {
-						message:
-							'The replicated order identity conflicts with an existing order',
-					});
-				if (
-					isReplicatedPosOrderCreationTimeConflict({
-						documentCreatedAt: document.createdAt,
-						existingCreatedAt: existing.createdAt.getTime(),
-						hasAssumedMaster: Boolean(row.assumedMasterState),
-					})
-				) {
-					const master = await orderReplicaDocument(
-						existing,
-						terminalRegistration.terminal.code,
-					);
-					if (master) conflicts.push(master);
-					continue;
-				}
-				if (serverChanged && !workflowOnlyChange) {
-					const master = await orderReplicaDocument(
-						existing,
-						terminalRegistration.terminal.code,
-					);
-					if (master) conflicts.push(master);
-					continue;
-				}
-			}
-
-			let workflowBaseState: PosOfflineWorkflowState | null = null;
-			if (workflowOnlyChange && row.assumedMasterState) {
-				workflowBaseState = posOfflineWorkflowStateFromPreview(
-					row.assumedMasterState.preview,
-				);
-				if (!workflowBaseState)
-					throw new ORPCError('BAD_REQUEST', {
-						message: 'The previous order workflow state is invalid',
-					});
-			} else if (existing && !row.assumedMasterState) {
-				// A missing assumed master with an existing matching order means the
-				// create request committed but its acknowledgement was lost.
-				workflowBaseState = initialReplicatedOrderWorkflowState(payload);
-			}
-
-			if (existing) {
-				if (
-					shouldSettleReplicatedPosOrder({
-						status: existing.status,
-						paymentStatus: existing.paymentStatus,
-						action: payload.action,
-					})
-				) {
-					const register = await requireOpenRegister(
-						branch,
-						user.id,
-						payload.sessionId,
-					);
-					await settleOpenOrder({
-						order: existing,
-						branch,
-						business,
-						cashierId: user.id,
-						registerSessionId: register?.id ?? null,
-						payments: payload.payments,
-					});
-				} else if (existing.status === 'held') {
-					await savePosOrder(context, {
-						...payload,
-						orderId: existing.id,
-					});
-				}
-			} else {
-				await savePosOrder(context, payload, {
-					id: document.id,
-					orderDate: document.orderDate,
-					orderRef: document.orderRef,
-					sequence: document.sequence,
-					createdAt: document.createdAt,
-				});
-			}
-
-			if (!payload.workflowOperations.length) continue;
-			const workflowOrder = await db.query.orders.findFirst({
-				where: eq(orders.id, document.id),
-			});
-			if (!workflowOrder)
-				throw new ORPCError('NOT_FOUND', {
-					message: 'The replicated order could not be found',
-				});
-			const currentState = posOfflineWorkflowStateForOrder(workflowOrder);
-			const baseState = workflowBaseState ?? currentState;
-			const expectedPlan = posOfflineWorkflowPlan({
-				baseState,
-				currentState: baseState,
-				operations: payload.workflowOperations,
-			});
-			const requestedState = posOfflineWorkflowStateFromPreview(
-				document.preview,
-			);
-			if (
-				!expectedPlan ||
-				!requestedState ||
-				!sameReplicatedOrderWorkflowState(
-					expectedPlan.finalState,
-					requestedState,
-				)
-			)
-				throw new ORPCError('BAD_REQUEST', {
-					message: 'The queued order workflow is invalid',
-				});
-			const resumePlan = posOfflineWorkflowPlan({
-				baseState,
-				currentState,
-				operations: payload.workflowOperations,
-			});
-			if (!resumePlan) {
-				const master = await orderReplicaDocument(
-					workflowOrder,
-					terminalRegistration.terminal.code,
-				);
-				if (master) conflicts.push(master);
-				continue;
-			}
-			for (const operation of resumePlan.remainingOperations) {
-				if (operation.type === 'kitchen')
-					await applyPosKitchenStatus(context, {
-						branchId: branch.id,
-						orderId: document.id,
-						kitchenStatus: operation.kitchenStatus,
-					});
-				else
-					await applyPosServeOrder(context, {
-						branchId: branch.id,
-						orderId: document.id,
-						sessionId: payload.sessionId,
-					});
-			}
-		}
-		return conflicts;
-	});
-
-export const pushReplicatedCustomers = procedure
-	.input(
-		branchInput.extend({
-			rows: z.array(posReplicationCustomerRowSchema).min(1).max(100),
-		}),
-	)
-	.handler(async ({ context, input }) => {
-		const { business, user } = await requirePosOperator(
-			context.headers,
-			input.branchId,
-		);
-		const conflicts: PosCustomerReplicaDocument[] = [];
-		for (const row of input.rows) {
-			const document = posCustomerReplicaDocumentSchema.parse(
-				row.newDocumentState,
-			);
-			if (document.restaurantId !== business.id || !isValidUlid(document.id))
-				throw new ORPCError('FORBIDDEN', {
-					message: 'This customer does not belong to the active workspace',
-				});
-			const existing = await db.query.customers.findFirst({
-				where: and(
-					eq(customers.id, document.id),
-					eq(customers.restaurantId, business.id),
-				),
-			});
-			if (document._deleted) {
-				if (!existing) continue;
-				await deleteCustomerRecord({
-					customerId: existing.id,
-					restaurantId: business.id,
-					requireCreatedByUserId: user.id,
-				});
-				await writeAuditLogBestEffort({
-					restaurantId: business.id,
-					branchId: input.branchId,
-					actorUserId: user.id,
-					actorType: 'staff',
-					action: 'customer.deleted',
-					entityType: 'customer',
-					entityId: existing.id,
-					headers: context.headers,
-				});
-				continue;
-			}
-			if (
-				existing &&
-				row.assumedMasterState &&
-				!sameReplicatedCustomerState(existing, row.assumedMasterState)
-			) {
-				conflicts.push(
-					customerReplicaDocument(
-						existing,
-						Boolean(row.assumedMasterState.hasOrders),
-					),
-				);
-				continue;
-			}
-			const identity = customerIdentityValues(document);
-			await assertUniqueCustomerIdentity({
-				restaurantId: business.id,
-				phoneKey: identity.phoneKey,
-				email: identity.email,
-				excludeCustomerId: existing?.id,
-			});
-			try {
-				if (existing) {
-					await db
-						.update(customers)
-						.set({
-							name: document.name,
-							...identity,
-							notes: document.notes,
-							status: document.status,
-							bannedAt: document.status === 'banned' ? new Date() : null,
-							bannedByUserId: document.status === 'banned' ? user.id : null,
-						})
-						.where(eq(customers.id, existing.id));
-				} else {
-					if (document.status !== 'active')
-						throw new ORPCError('BAD_REQUEST', {
-							message: 'New customers must be active',
-						});
-					await db.insert(customers).values({
-						id: document.id,
-						restaurantId: business.id,
-						createdByUserId: user.id,
-						name: document.name,
-						...identity,
-						notes: document.notes,
-						createdAt: new Date(Math.min(document.createdAt, Date.now())),
-					});
-				}
-			} catch (cause) {
-				throwCustomerIdentityConstraint(cause);
-			}
-			await writeAuditLogBestEffort({
-				restaurantId: business.id,
-				branchId: input.branchId,
-				actorUserId: user.id,
-				actorType: 'staff',
-				action: existing ? 'customer.updated' : 'customer.created',
-				entityType: 'customer',
-				entityId: document.id,
-				headers: context.headers,
-			});
-		}
-		return conflicts;
-	});
-
 export const listActiveOrders = procedure
 	.input(
 		branchInput.extend({
@@ -3849,7 +3366,7 @@ export const listActiveOrders = procedure
 	)
 	.handler(async ({ context, input }) => {
 		const { branch, terminalRegistration } = await requirePosOperator(
-			context.headers,
+			context,
 			input.branchId,
 		);
 		const conditions = [
@@ -3884,10 +3401,7 @@ const posPastOrderListInput = branchInput.extend({
 export const listPastOrders = procedure
 	.input(posPastOrderListInput)
 	.handler(async ({ context, input }) => {
-		const { branch } = await requirePosOperator(
-			context.headers,
-			input.branchId,
-		);
+		const { branch } = await requirePosOperator(context, input.branchId);
 		const pastCondition = or(
 			inArray(orders.status, ['served', 'cancelled']),
 			inArray(orders.paymentStatus, ['partially_refunded', 'refunded']),
@@ -3970,10 +3484,7 @@ export const listPastOrders = procedure
 export const getOrder = procedure
 	.input(z.object({ branchId: z.string().min(1), orderId: z.string().min(1) }))
 	.handler(async ({ context, input }) => {
-		const { branch, user } = await requirePosOperator(
-			context.headers,
-			input.branchId,
-		);
+		const { branch, user } = await requirePosOperator(context, input.branchId);
 		const order = await db.query.orders.findFirst({
 			where: and(
 				eq(orders.id, input.orderId),
@@ -4203,14 +3714,13 @@ export const settleOrder = procedure
 		}),
 	)
 	.handler(async ({ context, input }) => {
-		const { branch, user, business } = await requirePosOperator(
-			context.headers,
-			input.branchId,
-		);
+		const { branch, user, business, terminalRegistration } =
+			await requirePosOperator(context, input.branchId);
 		const register = await requireOpenRegister(
 			branch,
 			user.id,
 			input.sessionId,
+			terminalRegistration.terminal.id,
 		);
 		const order = await db.query.orders.findFirst({
 			where: and(
@@ -4358,14 +3868,12 @@ export const confirmPendingPayment = procedure
 	.input(confirmPendingPaymentInput)
 	.handler(async ({ context, input }) => {
 		if (input.sessionId) {
-			const workspace = await requirePosOperator(
-				context.headers,
-				input.branchId,
-			);
+			const workspace = await requirePosOperator(context, input.branchId);
 			const register = await requireOpenRegister(
 				workspace.branch,
 				workspace.user.id,
 				input.sessionId,
+				workspace.terminalRegistration.terminal.id,
 			);
 			return confirmPendingPaymentForActor({
 				context,
@@ -4555,7 +4063,7 @@ export const listKitchenOrders = procedure
 	.input(branchInput)
 	.handler(async ({ context, input }) => {
 		const { branch, branches, business } = await requirePosOperator(
-			context.headers,
+			context,
 			input.branchId,
 		);
 		return {
@@ -4591,7 +4099,7 @@ async function applyPosKitchenStatus(
 	},
 ) {
 	const { branch, business, user } = await requirePosOperator(
-		context.headers,
+		context,
 		input.branchId,
 	);
 	const order = await db.query.orders.findFirst({
@@ -4690,11 +4198,14 @@ async function applyPosServeOrder(
 	context: ORPCContext,
 	input: { branchId: string; sessionId?: string; orderId: string },
 ) {
-	const { branch, business, user } = await requirePosOperator(
-		context.headers,
-		input.branchId,
+	const { branch, business, user, terminalRegistration } =
+		await requirePosOperator(context, input.branchId);
+	await requireOpenRegister(
+		branch,
+		user.id,
+		input.sessionId,
+		terminalRegistration.terminal.id,
 	);
-	await requireOpenRegister(branch, user.id, input.sessionId);
 	const order = await db.query.orders.findFirst({
 		where: and(
 			eq(orders.id, input.orderId),
@@ -5571,7 +5082,7 @@ export const cancelOrder = procedure
 	)
 	.handler(async ({ context, input }) => {
 		const posWorkspace = input.sessionId
-			? await requirePosOperator(context.headers, input.branchId)
+			? await requirePosOperator(context, input.branchId)
 			: null;
 		const adminWorkspace = posWorkspace
 			? null
@@ -5583,6 +5094,7 @@ export const cancelOrder = procedure
 				posWorkspace.branch,
 				posWorkspace.user.id,
 				input.sessionId,
+				posWorkspace.terminalRegistration.terminal.id,
 			);
 		const scopedBranch =
 			posWorkspace?.branch ??
@@ -5755,7 +5267,7 @@ export const refundOrder = procedure
 	)
 	.handler(async ({ context, input }) => {
 		const posWorkspace = input.sessionId
-			? await requirePosOperator(context.headers, input.branchId)
+			? await requirePosOperator(context, input.branchId)
 			: null;
 		const adminWorkspace = posWorkspace
 			? null
@@ -5767,6 +5279,7 @@ export const refundOrder = procedure
 					posWorkspace.branch,
 					posWorkspace.user.id,
 					input.sessionId,
+					posWorkspace.terminalRegistration.terminal.id,
 				)
 			: null;
 		const scopedBranch =
@@ -6460,15 +5973,16 @@ export const listDiningSetup = procedure
 
 export const posRouter = {
 	deviceRegistration,
-	activateDeviceRegistration,
-	listTerminals,
 	createTerminal,
-	regenerateTerminalActivationCode,
+	rotateTerminalActivation,
+	activateTerminal,
+	listTerminals,
 	revokeTerminalRegistration,
 	updateTerminal,
 	deleteTerminal,
-	lockPosSession,
-	unlockOrSwitchPosSession,
+	cashierSessionStatus,
+	cashierLogin,
+	cashierLogout,
 	bootstrap,
 	searchCustomers,
 	createCustomer,
@@ -6480,9 +5994,6 @@ export const posRouter = {
 	registerSummary,
 	closeRegister,
 	saveOrder,
-	replicationSnapshot,
-	pushReplicatedOrders,
-	pushReplicatedCustomers,
 	listActiveOrders,
 	listPastOrders,
 	getOrder,

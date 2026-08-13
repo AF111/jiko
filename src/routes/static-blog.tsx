@@ -61,7 +61,7 @@ function BlogsPage() {
 							have faced an impossible choice: use an expensive, bloated
 							international ERP that wasn't built for their economy, or rely on
 							locally developed software that struggles with modern features
-							like true offline syncing, advanced kitchen routing, and rapid
+							like reliable live updates, advanced kitchen routing, and rapid
 							checkout speeds.
 						</p>
 
@@ -100,7 +100,7 @@ function BlogsPage() {
 						</p>
 
 						<h2 className="text-2xl mt-12 mb-6 text-foreground">
-							2. The Offline-First Imperative
+							2. Reliable Online Operations
 						</h2>
 						<p>
 							Consider a busy Friday night at a multi-branch cafe in Hodan. The
@@ -115,13 +115,10 @@ function BlogsPage() {
 							customers.
 						</p>
 						<p>
-							<strong>Jiko features a true Offline-First architecture.</strong>{' '}
-							If the connection drops, you won't even notice. Orders process
-							instantly, kitchen tickets print locally, and the system securely
-							queues all transaction data. When the connection is restored, Jiko
-							silently syncs the data back to the cloud. You get the robust
-							analytics of a cloud SaaS with the unbreakable reliability of a
-							localized desktop app.
+							<strong>Jiko’s POS is intentionally online-first.</strong> The
+							terminal clearly pauses ordering and payment work until a
+							connection returns, preventing stale stock, duplicated payments,
+							and unsynchronized transactions.
 						</p>
 
 						<h2 className="text-2xl mt-12 mb-6 text-foreground">
@@ -183,9 +180,8 @@ function BlogsPage() {
 						</p>
 						<p>
 							<strong>
-								Jiko combines the robust, offline reliability of local desktop
-								software with the beautiful design and advanced cloud features
-								of Silicon Valley tech.
+								Jiko combines dependable live cloud operations with beautiful
+								design and advanced cloud features of Silicon Valley tech.
 							</strong>{' '}
 							It is the definitive operating system for the next generation of
 							East African hospitality.

@@ -81,8 +81,8 @@ function ProfilePage() {
 						description={m.pos_pin_profile_description()}
 					/>
 					<PinSettingsForm
-						key={query.data.posPin ?? 'new-pin'}
-						pin={query.data.posPin ?? ''}
+						key={query.data.posPinChangedAt?.toISOString() ?? 'new-pin'}
+						pin=""
 						changedAt={query.data.posPinChangedAt}
 						pending={savePin.isPending || generatePin.isPending}
 						error={

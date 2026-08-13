@@ -36,6 +36,7 @@ import {
 	orderLines,
 	orderPayments,
 	orders,
+	posCashierSessions,
 	posRegisterSessions,
 	restaurantPaymentAccounts,
 	restaurantPaymentMethods,
@@ -86,6 +87,7 @@ import {
 	toCursorPage,
 } from '#/lib/pagination';
 import { generatePosPin } from '#/lib/pos-pin';
+import { hashPosPin } from '#/lib/pos-pin.server';
 import { storefrontStyleSchema } from '#/lib/storefront-style';
 import { storefrontColorSchema } from '#/lib/storefront-theme';
 import {
@@ -169,11 +171,16 @@ async function allBusinessBranches(businessId: string) {
 		.orderBy(asc(restaurants.name));
 }
 
-async function revokePosActorSessions(userId: string) {
+async function revokeCashierSessions(userId: string) {
 	await db
-		.update(sessions)
-		.set({ posActorUserId: null })
-		.where(eq(sessions.posActorUserId, userId));
+		.update(posCashierSessions)
+		.set({ revokedAt: new Date() })
+		.where(
+			and(
+				eq(posCashierSessions.cashierId, userId),
+				isNull(posCashierSessions.revokedAt),
+			),
+		);
 }
 
 async function resolveDiscountScope(
@@ -631,7 +638,10 @@ export const setupRestaurant = procedure
 			.set({
 				lastAccessBranchId: restaurant.id,
 				...(!setupUser?.posPin
-					? { posPin: generatePosPin(), posPinChangedAt: new Date() }
+					? {
+							posPin: await hashPosPin(generatePosPin()),
+							posPinChangedAt: new Date(),
+						}
 					: {}),
 			})
 			.where(eq(users.id, user.id));
@@ -2069,7 +2079,6 @@ export const profile = procedure.handler(async ({ context }) => {
 		restaurant: workspace.business,
 		lastAccessBranch: workspace.activeBranch,
 		hasPosPin: Boolean(profileUser?.posPin),
-		posPin: profileUser?.posPin ?? null,
 		posPinChangedAt: profileUser?.posPinChangedAt ?? null,
 	};
 });
@@ -2106,11 +2115,11 @@ export const regenerateMyPosPin = procedure.handler(async ({ context }) => {
 	await db
 		.update(users)
 		.set({
-			posPin: generated,
+			posPin: await hashPosPin(generated),
 			posPinChangedAt: new Date(),
 		})
 		.where(eq(users.id, user.id));
-	await revokePosActorSessions(user.id);
+	await revokeCashierSessions(user.id);
 	await writeAuditLogBestEffort({
 		restaurantId: business.id,
 		actorUserId: user.id,
@@ -2133,11 +2142,11 @@ export const updateMyPosPin = procedure
 		await db
 			.update(users)
 			.set({
-				posPin: input.pin,
+				posPin: await hashPosPin(input.pin),
 				posPinChangedAt: new Date(),
 			})
 			.where(eq(users.id, user.id));
-		await revokePosActorSessions(user.id);
+		await revokeCashierSessions(user.id);
 		await writeAuditLogBestEffort({
 			restaurantId: business.id,
 			actorUserId: user.id,
@@ -2215,7 +2224,6 @@ export const getStaff = procedure
 		const rows = await db
 			.select({
 				...staffSelection,
-				posPin: users.posPin,
 				posPinChangedAt: users.posPinChangedAt,
 			})
 			.from(restaurantMembers)
@@ -2235,7 +2243,7 @@ export const getStaff = procedure
 			.where(eq(restaurantMemberBranches.memberId, member.id));
 		return {
 			...member,
-			hasPosPin: Boolean(member.posPin),
+			hasPosPin: Boolean(member.posPinChangedAt),
 			branchIds: assignments.map((row) => row.restaurantId),
 			availableBranches: branches.map((branch) => ({
 				id: branch.id,
@@ -2319,15 +2327,13 @@ export const createStaff = procedure
 				message: 'This user already belongs to the restaurant',
 			});
 		const generatedPin = input.pin || generatePosPin();
-		if (generatedPin) {
-			await db
-				.update(users)
-				.set({
-					posPin: generatedPin,
-					posPinChangedAt: new Date(),
-				})
-				.where(eq(users.id, staffUser.id));
-		}
+		await db
+			.update(users)
+			.set({
+				posPin: await hashPosPin(generatedPin),
+				posPinChangedAt: new Date(),
+			})
+			.where(eq(users.id, staffUser.id));
 		const branchIds = resolvedStaffBranchIds(
 			input.allBranches,
 			input.branchIds,
@@ -2418,10 +2424,7 @@ export const updateStaff = procedure
 			throw new ORPCError('BAD_REQUEST', {
 				message: 'Create a separate cashier account instead',
 			});
-		const memberUser = await db.query.users.findFirst({
-			where: eq(users.id, member.userId),
-		});
-		const generatedPin = input.pin || memberUser?.posPin || generatePosPin();
+		const pinChanged = Boolean(input.pin);
 		const branchIds = resolvedStaffBranchIds(
 			input.allBranches,
 			input.branchIds,
@@ -2460,11 +2463,9 @@ export const updateStaff = procedure
 			.update(users)
 			.set({
 				name: input.name,
-				posPin: generatedPin,
-				posPinChangedAt:
-					generatedPin !== memberUser?.posPin
-						? new Date()
-						: memberUser?.posPinChangedAt,
+				...(input.pin
+					? { posPin: await hashPosPin(input.pin), posPinChangedAt: new Date() }
+					: {}),
 			})
 			.where(eq(users.id, member.userId));
 		await db
@@ -2478,7 +2479,7 @@ export const updateStaff = procedure
 					restaurantId,
 				})),
 			);
-		await revokePosActorSessions(member.userId);
+		if (pinChanged) await revokeCashierSessions(member.userId);
 		if (input.role === 'cashier') {
 			await db.delete(sessions).where(eq(sessions.userId, member.userId));
 		}
@@ -2495,11 +2496,11 @@ export const updateStaff = procedure
 				role: input.role,
 				allBranches: input.allBranches,
 				branchIds,
-				pinChanged: generatedPin !== memberUser?.posPin,
+				pinChanged,
 			},
 			headers: context.headers,
 		});
-		return { id: member.id, posPin: generatedPin };
+		return { id: member.id, pinChanged };
 	});
 
 export const regenerateStaffPosPin = procedure
@@ -2520,11 +2521,11 @@ export const regenerateStaffPosPin = procedure
 		await db
 			.update(users)
 			.set({
-				posPin: generated,
+				posPin: await hashPosPin(generated),
 				posPinChangedAt: new Date(),
 			})
 			.where(eq(users.id, member.userId));
-		await revokePosActorSessions(member.userId);
+		await revokeCashierSessions(member.userId);
 		await writeAuditLogBestEffort({
 			restaurantId: business.id,
 			actorUserId: user.id,
@@ -2573,7 +2574,7 @@ export const deleteStaff = procedure
 				message:
 					'Close this staff member’s open register before deleting their account',
 			});
-		await revokePosActorSessions(member.userId);
+		await revokeCashierSessions(member.userId);
 		if (member.role === 'cashier')
 			await db.delete(sessions).where(eq(sessions.userId, member.userId));
 		await db

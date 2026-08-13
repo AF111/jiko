@@ -75,7 +75,26 @@ function ItemsPage() {
 		category: routeSearch.category ?? 'all',
 	};
 	const navigate = Route.useNavigate();
-	const debouncedSearch = useDebouncedValue(search.q);
+	// Keep typing local. Updating route search state on every keypress can
+	// interrupt focus while the route and infinite query are reconciling.
+	const [searchInput, setSearchInput] = useState(search.q);
+	const lastSubmittedSearch = useRef<string | null>(null);
+	const debouncedSearch = useDebouncedValue(searchInput);
+	useEffect(() => {
+		if (search.q === lastSubmittedSearch.current) {
+			lastSubmittedSearch.current = null;
+			return;
+		}
+		setSearchInput(search.q);
+	}, [search.q]);
+	useEffect(() => {
+		if (debouncedSearch === search.q) return;
+		lastSubmittedSearch.current = debouncedSearch;
+		void navigate({
+			search: (previous) => ({ ...previous, q: debouncedSearch }),
+			replace: true,
+		});
+	}, [debouncedSearch, navigate, search.q]);
 	const query = useInfiniteQuery(
 		orpc.admin.listItems.infiniteOptions({
 			input: (cursor: string | null) => ({
@@ -129,13 +148,8 @@ function ItemsPage() {
 				/>
 				<ListToolbar
 					pending={query.isFetching && !query.isFetchingNextPage}
-					search={search.q}
-					onSearchChange={(q) =>
-						void navigate({
-							search: (previous) => ({ ...previous, q }),
-							replace: true,
-						})
-					}
+					search={searchInput}
+					onSearchChange={setSearchInput}
 					placeholder={m.search_items()}
 					filters={[
 						{
@@ -186,6 +200,8 @@ function ItemsPage() {
 					]}
 					onReset={() => {
 						setSort('updated_desc');
+						setSearchInput('');
+						lastSubmittedSearch.current = '';
 						void navigate({
 							search: {
 								q: '',

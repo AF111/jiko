@@ -16,6 +16,40 @@ and manage categories and items. Their public pages are available at:
 - `/dashboard/customers` — searchable customer directory
 - `/dashboard/settings` — restaurant identity, logo, branches, and primary branch
 
+## POS terminals
+
+The POS is online-first. It uses oRPC and TanStack Query for every read and
+write; it does not cache orders, customers, payments, or pending mutations on a
+device. An active internet connection is required. When a POS navigation cannot
+reach the application, the service worker serves only a short offline notice.
+
+Terminal setup is separate from management login:
+
+1. A restaurant administrator selects the intended location, opens
+   **Dashboard → Settings → POS devices**, enters a terminal name, and clicks
+   **Create terminal**.
+2. The server creates the pending terminal and shows its six-character
+   organization code plus a one-time eight-character activation code. The
+   activation code is shown only in that response and expires after 24 hours.
+3. On `/pos`, enter both administrator-provided codes. The terminal never
+   generates or retrieves an activation secret anonymously. Invalid attempts
+   are throttled, and a code can activate only its pre-created terminal once.
+4. Successful redemption issues an opaque, `HttpOnly` terminal registration
+   cookie. Tokens are `Secure` in production, `SameSite=Strict`, expire after
+   90 days, rotate after 30 days of use, and are never stored in local storage.
+5. A cashier then signs in on the activated terminal with their username and
+   PIN. PINs are salted PBKDF2 verifiers, not plaintext values. Cashier sessions
+   are terminal- and restaurant-bound, idle after two hours, and have a hard
+   12-hour lifetime independent of management sessions. Five failed PIN
+   attempts lock that terminal’s cashier sign-in for 15 minutes.
+
+Administrators can deactivate or revoke a terminal from POS devices. The next
+POS request validates the registration token server-side; revoked, expired, or
+unknown tokens return the device to activation. To pair a revoked device again,
+the administrator explicitly issues a fresh one-time activation code. A
+terminal may only query or mutate the branch attached to its validated
+registration, regardless of IDs sent by the browser.
+
 ## Local setup
 
 ```bash

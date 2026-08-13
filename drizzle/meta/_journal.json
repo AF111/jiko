@@ -8,6 +8,34 @@
       "when": 1785708725323,
       "tag": "0000_lucky_steve_rogers",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1786190400000,
+      "tag": "0001_online_pos_terminal_sessions",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1786194000000,
+      "tag": "0002_remove_management_pos_session_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1786608000000,
+      "tag": "0003_admin_issued_terminal_activation",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1786611600000,
+      "tag": "0004_single_cashier_per_terminal",
+      "breakpoints": true
     }
   ]
 }

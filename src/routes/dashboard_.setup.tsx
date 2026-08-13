@@ -17,7 +17,6 @@ export const Route = createFileRoute('/dashboard_/setup')({
 		if (!sessionUser) {
 			throw redirect({ to: '/login' });
 		}
-		if (sessionUser.posLocked) throw redirect({ to: '/pos' });
 		const dashboard = await getDashboard();
 		if (dashboard.restaurant) {
 			throw redirect({ to: '/dashboard' });

@@ -2,11 +2,6 @@ import { env } from 'cloudflare:workers';
 import { apiKey } from '@better-auth/api-key';
 import { drizzleAdapter } from '@better-auth/drizzle-adapter';
 import { betterAuth } from 'better-auth';
-import {
-	APIError,
-	createAuthMiddleware,
-	getSessionFromCtx,
-} from 'better-auth/api';
 import { captcha, emailOTP } from 'better-auth/plugins';
 import { tanstackStartCookies } from 'better-auth/tanstack-start';
 import { and, eq, isNull } from 'drizzle-orm';
@@ -38,6 +33,7 @@ async function isCashierOnlyUser(email: string) {
 }
 
 export const auth = betterAuth({
+	baseURL: env.BETTER_AUTH_URL,
 	experimental: { joins: true },
 	database: drizzleAdapter(db, {
 		provider: 'sqlite',
@@ -68,37 +64,6 @@ export const auth = betterAuth({
 			},
 		},
 	},
-	session: {
-		additionalFields: {
-			posLocked: {
-				type: 'boolean',
-				required: false,
-				defaultValue: false,
-				input: false,
-			},
-			posActorUserId: {
-				type: 'string',
-				required: false,
-				input: false,
-			},
-			posLockedAt: {
-				type: 'date',
-				required: false,
-				input: false,
-			},
-			posUnlockFailures: {
-				type: 'number',
-				required: false,
-				defaultValue: 0,
-				input: false,
-			},
-			posUnlockBlockedUntil: {
-				type: 'date',
-				required: false,
-				input: false,
-			},
-		},
-	},
 	databaseHooks: {
 		session: {
 			create: {
@@ -111,26 +76,6 @@ export const auth = betterAuth({
 				},
 			},
 		},
-	},
-	hooks: {
-		before: createAuthMiddleware(async (context) => {
-			if (
-				[
-					'/get-session',
-					'/sign-out',
-					'/email-otp/send-verification-otp',
-					'/sign-in/email-otp',
-				].includes(context.path)
-			)
-				return;
-			const session = await getSessionFromCtx(context);
-			if (session?.session.posLocked) {
-				throw new APIError('FORBIDDEN', {
-					message:
-						'This session is locked to the POS. Sign in again to continue.',
-				});
-			}
-		}),
 	},
 	plugins: [
 		captcha({

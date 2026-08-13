@@ -38,22 +38,8 @@ export const sessions = sqliteTable(
 		userId: text('user_id')
 			.notNull()
 			.references(() => users.id, { onDelete: 'cascade' }),
-		posLocked: integer('pos_locked', { mode: 'boolean' })
-			.default(false)
-			.notNull(),
-		posActorUserId: text('pos_actor_user_id').references(() => users.id, {
-			onDelete: 'set null',
-		}),
-		posLockedAt: integer('pos_locked_at', { mode: 'timestamp_ms' }),
-		posUnlockFailures: integer('pos_unlock_failures').default(0).notNull(),
-		posUnlockBlockedUntil: integer('pos_unlock_blocked_until', {
-			mode: 'timestamp_ms',
-		}),
 	},
-	(table) => [
-		index('sessions_userId_idx').on(table.userId),
-		index('sessions_posActorUserId_idx').on(table.posActorUserId),
-	],
+	(table) => [index('sessions_userId_idx').on(table.userId)],
 );
 
 export const accounts = sqliteTable(

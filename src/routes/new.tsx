@@ -32,7 +32,7 @@ import {
 import { joinWaitlist } from '#/data/waitlist.functions';
 
 const description =
-	'Jiko is the complete Somali-first restaurant operating system. Advanced POS, offline-first cloud, EVC Plus integration, multi-branch control, and smart kitchen displays designed for Mogadishu and East Africa.';
+	'Jiko is the complete Somali-first restaurant operating system. Advanced online POS, EVC Plus integration, multi-branch control, and smart kitchen displays designed for Mogadishu and East Africa.';
 
 export const Route = createFileRoute('/new')({
 	head: () => ({
@@ -42,7 +42,7 @@ export const Route = createFileRoute('/new')({
 			{
 				name: 'keywords',
 				content:
-					'Jiko POS, restaurant point of sale Somalia, kitchen display system Mogadishu, restaurant loyalty, multi-branch restaurant management, offline POS, EVC Plus POS, eDahab integration, Somali restaurant software',
+					'Jiko POS, restaurant point of sale Somalia, kitchen display system Mogadishu, restaurant loyalty, multi-branch restaurant management, online POS, EVC Plus POS, eDahab integration, Somali restaurant software',
 			},
 			{ name: 'robots', content: 'index, follow' },
 			{ property: 'og:type', content: 'website' },
@@ -103,9 +103,9 @@ const features = [
 	},
 	{
 		icon: CloudOff,
-		title: 'Offline-First Reliability',
+		title: 'Live, Online Operations',
 		description:
-			'Power outages or internet drops? No problem. Keep taking orders and payments offline; Jiko syncs automatically when the connection returns.',
+			'Every order, payment, and stock update is confirmed live with the restaurant server, so staff always work from current data.',
 		color: 'text-secondary',
 		tintClass: 'bg-[color-mix(in_srgb,var(--secondary)_12%,var(--ui-surface))]',
 	},
@@ -173,7 +173,7 @@ const capabilities = [
 const competitors = [
 	{
 		name: 'Jiko',
-		offline: true,
+		offline: false,
 		kds: true,
 		loyalty: true,
 		multi: true,
@@ -231,7 +231,7 @@ const testimonials = [
 	{
 		id: '1',
 		quote:
-			"The offline support saved our operations during the last major internet outage. We didn't miss a single order while other cafes had to turn away customers.",
+			'Our team trusts the live order and payment status across every terminal and branch.',
 		author: 'Busy Cafe in Hodan',
 		type: 'Coffee & Pastries',
 		initials: 'H',
@@ -425,7 +425,7 @@ function WhatsNewPage() {
 						</span>
 					</h1>
 					<p className="mx-auto mt-6 max-w-2xl text-lg leading-8 text-muted sm:text-xl">
-						Offline-first POS, mobile money integration, multi-branch control,
+						Live online POS, mobile money integration, multi-branch control,
 						discounts, and smart kitchen displays — built specifically for
 						Somalia and East Africa.
 					</p>

@@ -1,7 +1,12 @@
 import { ORPCError } from '@orpc/server';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, or } from 'drizzle-orm';
 import { db } from '#/db';
-import { posDeviceRegistrations, posTerminals, restaurants } from '#/db/schema';
+import {
+	posCashierSessions,
+	posDeviceRegistrations,
+	posTerminals,
+	restaurants,
+} from '#/db/schema';
 import {
 	randomHex,
 	sha256,
@@ -16,9 +21,10 @@ export type TerminalDeviceRequestContext = {
 
 const TERMINAL_DEVICE_COOKIE = 'jiko_pos_device';
 const SECURE_TERMINAL_DEVICE_COOKIE = `__Host-${TERMINAL_DEVICE_COOKIE}`;
-const TERMINAL_DEVICE_SECONDS = 60 * 60 * 24 * 365;
+const TERMINAL_DEVICE_SECONDS = 60 * 60 * 24 * 90;
 const TERMINAL_DEVICE_MILLISECONDS = TERMINAL_DEVICE_SECONDS * 1_000;
 const TERMINAL_TOUCH_MILLISECONDS = 15 * 60 * 1_000;
+const TERMINAL_ROTATION_MILLISECONDS = 30 * 24 * 60 * 60 * 1_000;
 
 function cookieName(context: TerminalDeviceRequestContext) {
 	return usesSecureCustomerCookie(context)
@@ -112,6 +118,33 @@ export type TerminalDeviceRegistrationResult =
 			reason: 'missing' | 'invalid' | 'revoked' | 'disabled';
 	  };
 
+async function revokeTerminalIdentity(
+	registrationId: string,
+	terminalId: string,
+	revokedAt: Date,
+) {
+	await db.batch([
+		db
+			.update(posDeviceRegistrations)
+			.set({ revokedAt })
+			.where(
+				and(
+					eq(posDeviceRegistrations.id, registrationId),
+					isNull(posDeviceRegistrations.revokedAt),
+				),
+			),
+		db
+			.update(posCashierSessions)
+			.set({ revokedAt })
+			.where(
+				and(
+					eq(posCashierSessions.terminalId, terminalId),
+					isNull(posCashierSessions.revokedAt),
+				),
+			),
+	]);
+}
+
 export async function currentTerminalDeviceRegistration(
 	context: TerminalDeviceRequestContext,
 ): Promise<TerminalDeviceRegistrationResult> {
@@ -136,10 +169,7 @@ export async function currentTerminalDeviceRegistration(
 		return { registered: false, reason: 'revoked' };
 	}
 	if (registration.expiresAt <= now) {
-		await db
-			.update(posDeviceRegistrations)
-			.set({ revokedAt: now })
-			.where(eq(posDeviceRegistrations.id, registration.id));
+		await revokeTerminalIdentity(registration.id, registration.terminalId, now);
 		clearTerminalDeviceCookie(context);
 		return { registered: false, reason: 'invalid' };
 	}
@@ -147,12 +177,17 @@ export async function currentTerminalDeviceRegistration(
 		where: eq(posTerminals.id, registration.terminalId),
 	});
 	if (!terminal?.enabled || terminal.deletedAt) {
+		await revokeTerminalIdentity(registration.id, registration.terminalId, now);
 		clearTerminalDeviceCookie(context);
 		return { registered: false, reason: 'disabled' };
 	}
 	const branch = await db.query.restaurants.findFirst({
 		where: and(
 			eq(restaurants.id, terminal.branchId),
+			or(
+				eq(restaurants.id, terminal.restaurantId),
+				eq(restaurants.parentRestaurantId, terminal.restaurantId),
+			),
 			isNull(restaurants.disabledAt),
 		),
 	});
@@ -164,10 +199,39 @@ export async function currentTerminalDeviceRegistration(
 		),
 	});
 	if (!branch || !business) {
+		await revokeTerminalIdentity(registration.id, terminal.id, now);
 		clearTerminalDeviceCookie(context);
 		return { registered: false, reason: 'disabled' };
 	}
+	let registrationId = registration.id;
 	if (
+		now.getTime() - registration.createdAt.getTime() >=
+		TERMINAL_ROTATION_MILLISECONDS
+	) {
+		const rotated = await issueTerminalDeviceRegistration(
+			terminal.id,
+			{
+				deviceType: registration.deviceType,
+				platform: registration.platform,
+				platformVersion: registration.platformVersion,
+				browser: registration.browser,
+				browserVersion: registration.browserVersion,
+				model: registration.model,
+				userAgent: registration.userAgent,
+				clientMetadata: registration.clientMetadata,
+			},
+			registration.clientIpHash,
+		);
+		await db.batch([
+			db
+				.update(posDeviceRegistrations)
+				.set({ revokedAt: now })
+				.where(eq(posDeviceRegistrations.id, registration.id)),
+			db.insert(posDeviceRegistrations).values(rotated.registration),
+		]);
+		registrationId = rotated.registration.id;
+		setCookie(context, rotated.token, TERMINAL_DEVICE_SECONDS);
+	} else if (
 		now.getTime() - registration.lastSeenAt.getTime() >=
 		TERMINAL_TOUCH_MILLISECONDS
 	) {
@@ -180,7 +244,7 @@ export async function currentTerminalDeviceRegistration(
 	}
 	return {
 		registered: true,
-		registrationId: registration.id,
+		registrationId,
 		terminal: {
 			id: terminal.id,
 			code: terminal.code,
